@@ -638,6 +638,27 @@ class TestDaily(Profile):
             with self.assertRaises(RuntimeError):
                 rl.ollama_call("p", "m")
 
+    def test_a_probe_that_cannot_run_is_reported(self):
+        with mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp()}, clear=True), \
+                mock.patch.object(rl.subprocess, "run", side_effect=OSError("no bash")):
+            spec, model, note = rl.verify_spec()
+        self.assertIsNone(spec)
+        self.assertIn("could not run the model probe", note)
+
+    def test_an_ollama_error_result_raises(self):
+        err = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "is_error": True}), stderr="")
+        with mock.patch.object(rl.subprocess, "run", return_value=err):
+            with self.assertRaises(RuntimeError):
+                rl.ollama_call("p", "m")
+
+    def test_the_error_tail_reads_only_the_end_of_a_large_log(self):
+        path = os.path.join(tempfile.mkdtemp(), "errors.log")
+        with open(path, "w") as fh:
+            fh.write("old\n" * 100000 + "last\n")
+        tail = rl._error_tail(path)
+        self.assertEqual(tail[-1], "last")
+        self.assertEqual(len(tail), 20)
+
     def test_an_empty_batch_still_writes_the_daily_file(self):
         out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
         self.assertEqual((out["events"], out["applied"], out["rejected"]), (0, 0, 0))

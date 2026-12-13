@@ -836,7 +836,10 @@ def verify_llm(spec, model):
 
 def _error_tail(path, n=20):
     try:
-        lines = Path(path).read_text().splitlines()
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
     except (FileNotFoundError, NotADirectoryError):
         return []
     return [line for line in lines if line.strip()][-n:]
