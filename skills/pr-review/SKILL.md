@@ -151,7 +151,7 @@ rebuilt daily by an out-of-repo refresh job that lives with `~/work/personas`.
 
 - **Local only.** `--post`, `--inline`, `--yes` and `--findings` are refused, and no fix PR is opened.
 - **Own output and cache.** The report lands in `<store>/<author>/<repo>/<N>/persona-<name>/`, where `<name>` is the file's basename minus `.md`; slices cache apart from neutral ones.
-- **Limits.** The file is at most 256 KiB and the section at most 16 KiB; the profile may not contain the `<<<PERSONA` or `>>>END PERSONA` markers.
+- **Limits.** The file is at most 256 KiB and the section at most 16 KiB; the profile may not contain the `<<<PERSONA` or `>>>END PERSONA` markers in any letter case, a NUL byte, or a control character other than tab and newline (a file with CRLF line endings is refused).
 - **Ollama.** The persona text leaves for ollama.com with the diff, and the finder runs without GitHub credentials.
 - Refuter accuracy on the lens classes is unmeasured; the report says so.
 
