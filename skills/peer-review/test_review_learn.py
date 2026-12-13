@@ -645,6 +645,19 @@ class TestDaily(Profile):
         self.assertIsNone(spec)
         self.assertIn("could not run the model probe", note)
 
+    def test_ollama_call_runs_from_an_empty_private_dir_that_is_removed_after(self):
+        seen = {}
+
+        def fake(argv, **kw):
+            cwd = argv[-1]
+            seen["cwd"], seen["empty"] = cwd, os.listdir(cwd) == []
+            return mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "result": "x"}), stderr="")
+        with mock.patch.object(rl.subprocess, "run", side_effect=fake):
+            rl.ollama_call("p", "m")
+        self.assertTrue(seen["empty"])
+        self.assertNotEqual(seen["cwd"], tempfile.gettempdir())
+        self.assertFalse(os.path.exists(seen["cwd"]))
+
     def test_an_ollama_error_result_raises(self):
         err = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "is_error": True}), stderr="")
         with mock.patch.object(rl.subprocess, "run", return_value=err):
