@@ -213,8 +213,11 @@ B="$HERE/burden/$BURDEN"
 # would.
 STYLE_TEXT_ARG=()
 if [ -n "$STYLE" ]; then
+  valid_name "$STYLE" || die "invalid style name: --style takes a name matching [a-z0-9][a-z0-9_-]*, resolved inside styles/"
   [ -r "$HERE/styles/$STYLE.md" ] || die "no readable style at $HERE/styles/$STYLE.md -- --style is a name in $HERE/styles/"
-  STYLE_TEXT_ARG=(-e "/__STYLE__/r $HERE/styles/$STYLE.md")
+  # Read from a copy in the work dir: no part of the --style value is ever part of a sed script.
+  cp "$HERE/styles/$STYLE.md" "$WORK/style.block"
+  STYLE_TEXT_ARG=(-e "/__STYLE__/r $WORK/style.block")
 fi
 sed -e "/__INTRO__/r $B/intro.txt" -e "/__INTRO__/d" \
     -e "/__VERDICTS__/r $B/verdicts.txt" -e "/__VERDICTS__/d" \

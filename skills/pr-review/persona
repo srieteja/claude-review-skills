@@ -31,8 +31,12 @@ SIZE="$(wc -c < "$F" | tr -d ' ')"
 [ "$SIZE" -le "$MAX_FILE" ] || refuse "$F is $SIZE bytes, which exceeds the $MAX_FILE-byte limit"
 # A NUL byte: the count of bytes left after deleting them differs from the file's size.
 [ "$(LC_ALL=C tr -d '\000' < "$F" | wc -c | tr -d ' ')" = "$SIZE" ] || refuse "$F contains a NUL byte"
-grep -qE '^(<<<PERSONA |>>>END PERSONA)|<<<PERSONA |>>>END PERSONA' "$F" \
+grep -qiE '<<<PERSONA|>>>END PERSONA' "$F" \
   && refuse "$F contains a persona marker (<<<PERSONA or >>>END PERSONA)"
+# Control bytes other than tab and newline (a CR, an escape sequence) can hide text from the
+# reader of the profile while the model still reads it.
+LC_ALL=C grep -q "[$(printf '\001-\010\013-\037\177')]" "$F" \
+  && refuse "$F contains a control character other than tab and newline"
 
 SECTION="$(awk '/^## Reviewer prompt[ \t]*$/ {f=1; next} /^## / && f {exit} f' "$F")"
 grep -q '^## Reviewer prompt[[:space:]]*$' "$F" || refuse "$F has no '## Reviewer prompt' section"
