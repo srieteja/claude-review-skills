@@ -496,20 +496,6 @@ check "  a leading dot does not"                  test "$(validid '.x')" = false
 check "the schema states the same pattern" \
   jq -e '.properties.findings.items.properties.id.pattern == "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"' "$HERE/findings.schema.json"
 
-# fix_lanes: which autofix lanes a review's CONFIRMED findings need, in run order.
-lanes_of() { printf '%s' "$2" | jq -r -L "$HERE" --arg s "$1" 'include "lanes"; fix_lanes($s) | join(" ")'; }
-F_INTRO='{"v":{"verdict":"CONFIRMED"},"route":"introduced"}'
-F_PRE='{"v":{"verdict":"CONFIRMED"},"route":"pre-existing"}'
-F_OLD='{"v":{"verdict":"CONFIRMED"}}'
-F_REFUTED='{"v":{"verdict":"REFUTED"},"route":"pre-existing"}'
-check "fix_lanes: OPEN, introduced only -> stacked"       test "$(lanes_of OPEN "[$F_INTRO]")" = stacked
-check "  pre-existing only -> trunk"                      test "$(lanes_of OPEN "[$F_PRE]")" = trunk
-check "  both -> stacked trunk"                           test "$(lanes_of OPEN "[$F_PRE,$F_INTRO]")" = "stacked trunk"
-check "  unrouted (an earlier review) -> stacked"         test "$(lanes_of OPEN "[$F_OLD]")" = stacked
-check "  a refuted pre-existing one needs no lane"        test "$(lanes_of OPEN "[$F_INTRO,$F_REFUTED]")" = stacked
-check "  MERGED: every finding -> trunk"                  test "$(lanes_of MERGED "[$F_INTRO,$F_PRE]")" = trunk
-check "  nothing confirmed -> none"                       test -z "$(lanes_of OPEN "[$F_REFUTED]")"
-
 AGREE_IN='[{"id":"anthropic.c01-F1","file":"a.dart","line":10},
   {"id":"anthropic.c01-F2","file":"a.dart","line":11},
   {"id":"agy.c01-F1","file":"a.dart","line":13},

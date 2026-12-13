@@ -121,3 +121,7 @@ This re-freezes a different decision from the review already on disk. It never r
 | refused | anything but `fix` on a merged PR, after ship (`posted` exists), when the PR is already decided that way with no new body, `--body-file` with `fix`, or alongside `--ship` or review options |
 
 While prepare or `--decide` runs, `<store>/<author>/<repo>/<N>/running` holds its pid. A dashboard reads it to tell a live run from a crashed one.
+
+## Daily learn distill
+
+`review_learn.py daily --since <ts>` distills the human ship events since `<ts>` into rule changes for the body writer and writes `learn/daily/<date>.md` under the learn store: the rules applied and rejected, the `errors.log` tail, and any model substitution. It picks its model from the `verify` rows of the model table.

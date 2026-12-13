@@ -6,11 +6,15 @@ the body writer follows.
   metrics   stats                      -- edit ratio, agreement, keep rate, rerun rate, per arm
   profile   distill, seed, update_rule, delete_rule -- versioned rules; the LLM proposes ops,
                                           this code validates them and does every count
+  daily     daily --since <ts>         -- distills the human ship events since <ts> and writes
+                                          learn/daily/<date>.md (rules applied and rejected,
+                                          errors.log tail, any model substitution)
   writer    write-body                 -- restyles a request-changes body under the active
                                           writer rules; any lost CONFIRMED marker reverts it
 
 Store (PR_REVIEW_LEARN_DIR, else $PR_REVIEW_STATE/learn, else ~/.local/state/pr-review/learn):
   events.jsonl  bodies/<event-id>.json  profile.json  history/profile-v<N>.json  errors.log
+  daily/<date>.md
 
 `record` and `write-body` are hooks: they always exit 0, never print to stdout (callers parse
 peer-review's), and log failures to errors.log. PR_REVIEW_LEARN=off turns them into no-ops.

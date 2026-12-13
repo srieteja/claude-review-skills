@@ -7,6 +7,3 @@
 def lane_findings($lane; $state): [.[] | select(.v.verdict == "CONFIRMED")
   | select(if $lane == "stacked" then $state != "MERGED" and .route != "pre-existing"
            else $state == "MERGED" or .route == "pre-existing" end)];
-
-# The lanes with something to fix, in run order.
-def fix_lanes($state): . as $f | ["stacked", "trunk"] | map(select(. as $l | $f | lane_findings($l; $state) | length > 0));
