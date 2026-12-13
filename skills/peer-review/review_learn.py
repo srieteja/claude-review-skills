@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -807,12 +808,13 @@ def ollama_call(prompt, model, timeout=900):
     fd, pf = tempfile.mkstemp(suffix=".md")
     with os.fdopen(fd, "w") as f:
         f.write(prompt)
+    cwd = tempfile.mkdtemp(prefix="learn-verify-")  # empty and private: the client's read tools see nothing
     try:
         script = ('. "$1"; ollama_api_env python3 "$2" --endpoint "$OLLAMA_ORIGIN/v1/messages" '
                   '--model "$3" --prompt-file "$4" --cwd "$5" --max-turns 1')
         p = subprocess.run(["bash", "-c", script, "_", str(engine / "lib" / "common.sh"),
                             str(engine / "lib" / "ollama_messages.py"), model, pf,
-                            tempfile.gettempdir()],
+                            cwd],
                            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         if p.returncode != 0:
             raise RuntimeError("ollama exited %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
@@ -825,6 +827,7 @@ def ollama_call(prompt, model, timeout=900):
             os.unlink(pf)
         except OSError:
             pass  # best-effort cleanup of our own temp prompt file; the call's result already stands
+        shutil.rmtree(cwd, ignore_errors=True)
 
 
 def verify_llm(spec, model):
@@ -891,9 +894,7 @@ def daily(since, llm=None, model=None, model_note=None, now=None):
     lines += ["", "## Rejected ops (%d)" % res.get("rejected", 0), ""]
     rendered = []
     for r in rejections:
-        op = r.get("op") if isinstance(r.get("op"), dict) else {}
-        rid = r.get("id") or op.get("rule")
-        text = r.get("text") or op.get("text")
+        rid, text = r.get("id"), r.get("text")
         rendered.append("- %s%s — %s" % (("`%s` " % rid) if rid else "", '"%s" ' % text if text else "",
                                          r.get("why")))
     lines += rendered or ["(none)"]

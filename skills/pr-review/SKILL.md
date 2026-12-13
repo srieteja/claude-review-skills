@@ -147,7 +147,7 @@ section is added to each finder prompt, with engine-owned evidence classes (test
 version, shape, convention) put in scope. The brief and the refuter never see the profile text;
 the refuter only gets the classes and judges them with its usual burden. The first persona is
 `gkc-reviewer.md`, built from gkc's review history at `~/work/personas/gkc-reviewer.md` and
-rebuilt daily by `ops/hermes-persona-refresh.sh`.
+rebuilt daily by an out-of-repo refresh job that lives with `~/work/personas`.
 
 - **Local only.** `--post`, `--inline`, `--yes` and `--findings` are refused, and no fix PR is opened.
 - **Own output and cache.** The report lands in `<store>/<author>/<repo>/<N>/persona-<name>/`, where `<name>` is the file's basename minus `.md`; slices cache apart from neutral ones.
