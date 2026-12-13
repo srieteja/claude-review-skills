@@ -485,5 +485,19 @@ run --doctrine "$DOCTRINE" --model m1
 check "a verdict without lens stays valid"          [ "$(verdict F1 lens)" = null ]
 check "  and the schema does not require it"        bash -c '! jq -e ".required | index(\"lens\")" "$1" >/dev/null' _ "$HERE/verdict.schema.json"
 
+echo "refute --lens: the engine's evidence classes"
+claims F1 > "$SB/f.json"
+run
+if [ -n "${GOLDEN_CAPTURE:-}" ]; then cp "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"; ok "R1: captured golden"; fi
+check "R1: without --lens refute.prompt is byte-identical to the golden" \
+  cmp -s "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"
+check "R1:   and holds no placeholder or class text" bash -c '! grep -qE "__LENS__|Evidence classes" "$0"' "$W/refute.prompt"
+run --lens
+check "R2: --lens succeeds" [ "$RC" = 0 ]
+check "R2:   the class block appears once" bash -c '[ "$(grep -c "^## Evidence classes$" "$0")" = 1 ]' "$W/refute.prompt"
+check "R2:   the placeholder is gone" bash -c '! grep -q "__LENS__" "$0"' "$W/refute.prompt"
+check "R2:   everything else (the burden text included) is unchanged" bash -c \
+  'sed "/^## Evidence classes\$/,/^\$/d" "$0" | cmp -s - "$1"' "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"
+
 [ "$fail" = 0 ] && echo "all passed" || { echo FAILURES; cat "$SB/out"; }
 exit "$fail"

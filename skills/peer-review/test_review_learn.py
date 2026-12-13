@@ -1,5 +1,7 @@
 """peer-review/review_learn.py -- capture, metrics, profile, distill and writer. Every
 test runs against temp stores and a temp learn dir; the LLM is always a stub, never claude."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -492,6 +494,102 @@ class TestDistill(Profile):
         self.assertIn("error", out)
         self.assertFalse((self.learn / "profile.json").exists()
                          and rl.load_profile().get("cursor"))
+
+
+class TestDaily(Profile):
+    """The daily subcommand: a --since-bounded distill plus its written report."""
+
+    def stub(self, ops):
+        calls = []
+
+        def llm(prompt):
+            calls.append(prompt)
+            return json.dumps({"ops": ops})
+        llm.calls = calls
+        return llm
+
+    def since(self, days=2):
+        return (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def report(self, out):
+        self.assertTrue(out["path"].endswith("daily/2026-10-24.md"), out)
+        return Path(out["path"]).read_text()
+
+    def test_since_bounds_the_batch_and_the_report_names_applied_rules(self):
+        self.put_events(ev(1, days_ago=3), ev(2, days_ago=1))
+        llm = self.stub([{"op": "add", "text": "One line per finding.", "target": "writer",
+                          "effect": "style", "events": ["e2"]}])
+        out = rl.daily(llm=llm, since=self.since(2), model="stub", now=NOW)
+        self.assertEqual((out["events"], out["applied"], out["rejected"]), (1, 1, 0))
+        self.assertNotIn('"id": "e1"', llm.calls[0])       # the older ship is outside the window
+        text = self.report(out)
+        self.assertIn("## Applied rules (1)", text)
+        self.assertIn("One line per finding.", text)
+        rid = [r for r in rl.load_profile()["rules"] if r["text"] == "One line per finding."][0]["id"]
+        self.assertIn("`%s` (add)" % rid, text)
+
+    def test_a_support_op_names_the_cited_rule(self):
+        self.put_events(ev(1))
+        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
+                                   "effect": "style", "events": ["e1"]}]), now=NOW)
+        rid = [r for r in rl.load_profile()["rules"] if r["text"] == "Terse."][0]["id"]
+        self.put_events(ev(2, days_ago=0))
+        out = rl.daily(llm=self.stub([{"op": "support", "rule": rid, "events": ["e2"]}]),
+                       since=self.since(1), model="stub", now=NOW)
+        self.assertEqual(out["applied"], 1)
+        self.assertIn("`%s` (support): Terse." % rid, self.report(out))
+
+    def test_rejections_carry_id_text_and_reason(self):
+        self.put_events(ev(1))
+        out = rl.daily(llm=self.stub([
+            {"op": "add", "text": "Bad target.", "target": "refuter", "effect": "style", "events": ["e1"]},
+            {"op": "support", "rule": "r99", "events": ["e1"]},
+        ]), since=self.since(2), model="stub", now=NOW)
+        self.assertEqual((out["applied"], out["rejected"]), (0, 2))
+        text = self.report(out)
+        self.assertIn("## Rejected ops (2)", text)
+        self.assertIn('"Bad target."', text)
+        self.assertIn("bad target or effect", text)
+        self.assertIn("unknown rule", text)
+
+    def test_errors_log_tail_is_in_the_report(self):
+        self.learn.mkdir(parents=True, exist_ok=True)
+        (self.learn / "errors.log").write_text(
+            "".join("2026-10-24T00:00:0%dZ line %d\n" % (i % 10, i) for i in range(30)))
+        out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
+        self.assertEqual(out["errors"], 20)
+        text = self.report(out)
+        self.assertIn("line 29", text)
+        self.assertNotIn("line 9\n", text)                 # only the last 20 lines
+
+    def test_a_model_substitution_is_stated(self):
+        note = "verify tier resolved to ollama:glm-5.3-flash, not anthropic:claude-fable-5-2"
+        out = rl.daily(llm=self.stub([]), since=self.since(1), model="glm-5.3-flash",
+                       model_note=note, now=NOW)
+        self.assertEqual(out["model_note"], note)
+        text = self.report(out)
+        self.assertIn("- Model substitution: " + note, text)
+        self.assertIn("- Model: glm-5.3-flash", text)
+
+    def test_no_reachable_model_still_writes_a_report_with_the_reason(self):
+        with mock.patch.object(rl, "verify_spec", return_value=(None, None, "no verify-tier model is reachable")):
+            out = rl.daily(since=self.since(1), now=NOW)
+        self.assertIn("error", out)
+        self.assertIn("no verify-tier model is reachable", out["error"])
+        text = self.report(out)
+        self.assertIn("## Error", text)
+        self.assertIn("no verify-tier model is reachable", text)
+
+    def test_an_empty_batch_still_writes_the_daily_file(self):
+        out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
+        self.assertEqual((out["events"], out["applied"], out["rejected"]), (0, 0, 0))
+        text = self.report(out)
+        self.assertIn("- Events: 0", text)
+        self.assertIn("## Applied rules (0)", text)
+
+    def test_a_bad_since_is_refused_by_the_cli(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rl.main(["daily", "--since", "yesterday"]), 1)
 
 
 class TestDecay(Profile):

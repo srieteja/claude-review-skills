@@ -13,6 +13,8 @@ back as evidence.
 
 __DOCTRINE__
 
+__STYLE__
+
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
 opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
@@ -41,6 +43,7 @@ claim's own description of the code.
 
 __VERDICTS__
 
+__LENS__
 If the claim is directionally right but wrong in its specifics — right bug, wrong line;
 right mechanism, wrong trigger; overstated severity — put the corrected statement in
 `correction` and judge the verdict on the claim **as written**.

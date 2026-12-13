@@ -1,6 +1,6 @@
 ---
 name: intense-review
-description: Adversarial review of a GitHub PR. Opus 5.5 at medium effort and Gemini 3.8 Flash (high) review the PR in parallel, then glm-5.3-flash over ollama tries to refute every finding under an evidence burden. There is no dollar cap. Use when the user says "/intense-review <number>" or asks for the deepest or most thorough review of a PR.
+description: Adversarial review of a GitHub PR. Opus 5.5 at medium effort and Gemini 4 Neon (high) review the PR in parallel, then glm-5.3-flash over ollama tries to refute every finding under an evidence burden. There is no dollar cap. Use when the user says "/intense-review <number>" or asks for the deepest or most thorough review of a PR.
 ---
 
 # Intense PR review
@@ -13,8 +13,8 @@ covered here.
 
 | | intense | default `/pr-review` |
 |---|---|---|
-| finders (stage 1) | `claude-opus-5-5` **@medium** and `gemini-3.8-flash-high` (via agy), run in parallel | `claude-opus-5-5` @medium |
-| refuter (stage 2) | `glm-5.3-flash` via ollama.com | `gemini-3.8-flash-high` via agy |
+| finders (stage 1) | `claude-opus-5-5` **@medium** and `gemini-4-neon-high` (via agy), run in parallel | `claude-opus-5-5` @medium |
+| refuter (stage 2) | `glm-5.3-flash` via ollama.com | `gemini-4-hydrogen-high` via agy |
 | burden | **evidence**: REFUTED needs quoted counter-evidence; an unresolved claim stays in as UNVERIFIABLE | **strict**: an unconfirmed claim counts as refuted |
 | dollar cap | **none** | $8.00 per slice |
 | per-slice ceiling | `PR_REVIEW_S1_TIMEOUT`, default **60m** | 25m |
@@ -32,8 +32,9 @@ The two stores are separate, so an intense run never overwrites a default review
 - **Launch in the background** (Claude Code: `run_in_background: true`), then poll the log. Each slice runs once per finder (one per transport), and a slice may run up to `PR_REVIEW_S1_TIMEOUT` (60m here), so a run can take most of an hour.
 - **Run from inside the repo under review.** `ROOT` comes from cwd.
 - **Wants `OLLAMA_API_KEY`** for its glm refuter: put it in `~/.config/review-skills/config.env` (mode 600), which every entry point reads. Without it a refuter of another reachable family is used.
-- **Any `pr-review.sh` option passes through:** `--no-cache`, `--sha`, `--findings`, `--post`, `--inline`, `--no-fix`.
-- **Stage 5 opens a fix PR** on top of a `PR_REVIEW_FIX_AUTHORS` author's PR (default: none) when a finding is CONFIRMED. Exit 4 means it owed one and opened none -- see pr-review's "Auto-fix PRs".
+- **Any `pr-review.sh` option passes through:** `--no-cache`, `--sha`, `--findings`, `--post`, `--inline`.
+- **`--persona <file>`** (local-only reviewer lens) passes through too; see pr-review's "Reviewing through a persona".
+- **The findings are held:** a CONFIRMED finding is reported, never fixed. The report, `merged.json` and `inline.json` are the record; a fix is `/peer-review`'s decision or hand work.
 
 ## Before you run it, tell the user
 
@@ -61,7 +62,7 @@ The two stores are separate, so an intense run never overwrites a default review
 
 | env | default |
 |---|---|
-| `PR_REVIEW_INTENSE_FINDERS` | the best reachable per transport, at most two, from `lib/models.tsv` — `anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high` with every backend reachable |
+| `PR_REVIEW_INTENSE_FINDERS` | the best reachable per transport, at most two, from `lib/models.tsv` — `anthropic:claude-opus-5-5@medium agy:gemini-4-neon-high` with every backend reachable |
 | `PR_REVIEW_INTENSE_REFUTER` | the best reachable of a family no finder is from — `ollama:glm-5.3-flash` with every backend reachable |
 | `PR_REVIEW_INTENSE_DIR` | `~/.reviews/_intense` |
 | `PR_REVIEW_S1_TIMEOUT` | `60m` |

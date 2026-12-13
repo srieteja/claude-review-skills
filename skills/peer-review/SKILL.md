@@ -7,7 +7,7 @@ description: Adversarial review of a teammate's GitHub PR that ends in exactly o
 
 A review, then one decision, frozen for a human to read before anything goes public. Read
 `~/.claude/skills/intense-review/SKILL.md` and `~/.claude/skills/pr-review/SKILL.md` for the engines,
-and the "Auto-fix PRs" section of the latter for the fix pipeline. This file covers only what
+and the fix-pipeline section of the latter for `autofix.sh`. This file covers only what
 the wrapper adds.
 
 ```mermaid
@@ -42,8 +42,8 @@ flowchart LR
 |---|---|
 | `PEER_REVIEW_ENGINE` | `regular` (default) or `intense`; `--intense` on the command line is the same as `intense` and wins over `regular` |
 | `OLLAMA_API_KEY` | absent, with the intense refuter on ollama and intense asked for: the run fails (regular never probes) |
-| `PR_REVIEW_FIX_AUTHORS` (alias `PEER_REVIEW_FIX_AUTHORS`) | who gets a fix PR instead of a change request. Default none; space- or comma-separated, case-insensitive; empty for none. The engine runs with `--no-fix`: the fix PR opens only on `--ship` |
-| `AUTOFIX_LINT=1` | adds the lint lane: `LANE=lint`, frozen in `autofix/lint/`, a fix PR clearing `dart analyze` issues on the PR's base in the packages it touches (`AUTOFIX_LINT_LEVEL`, see pr-review). Off by default |
+| `PR_REVIEW_FIX_AUTHORS` (alias `PEER_REVIEW_FIX_AUTHORS`) | who gets a fix PR instead of a change request. Default none; space- or comma-separated, case-insensitive; empty for none. The engine never fixes: it reviews and holds the findings, and the fix PR opens only from prepare/`--ship` |
+| `AUTOFIX_LINT=1` | adds the lint lane: `LANE=lint`, frozen in `autofix/lint/`, a fix PR clearing `dart analyze` issues on the PR's base in the packages it touches (`AUTOFIX_LINT_LEVEL`, see pr-review's `autofix.sh` section). Off by default |
 | `PR_REVIEW_INTENSE_REFUTER` | the intense refuter (default: resolved, as `/intense-review` does). Probed only when intense is asked for. On ollama it is probed; of a finder's own family, or unanswered, an asked-for intense run fails |
 | `PR_REVIEW_INTENSE_DIR`, `PR_REVIEW_DIR` | the two stores (default `~/.reviews/_intense`, `~/.reviews`) |
 
@@ -99,7 +99,7 @@ Check the public text: an `@` that starts a word in finding text already carries
   - `STATUS=exists:<url>`: already posted; nothing sent.
   - `STATUS=stale`, exit 1: the author pushed since the review. Re-run prepare.
   - A blank `body.md` on request-changes is refused.
-- **fix** runs autofix's ship (see pr-review's SKILL.md) per lane, stacked then trunk: `LANE=<lane> STATUS=opened:<url>`, then `REVIEWER=requested|skipped|failed:<login>`. `failed` usually means the author lacks repo access — say so, don't retry.
+- **fix** runs autofix's ship (see pr-review's SKILL.md and `autofix.sh`'s header) per lane, stacked then trunk: `LANE=<lane> STATUS=opened:<url>`, then `REVIEWER=requested|skipped|failed:<login>`. `failed` usually means the author lacks repo access — say so, don't retry.
 - **A decision in both stores** is refused ("both"). Re-run prepare.
 - **Each lane ships on its own:** the stacked lane asks the PR's author; trunk asks no one unless autofix's blame finds a reviewer. A lane that fails exits 1 and the rest still go; a re-ship sends only what didn't.
 - **`decision/posted`** holds the review or stacked fix-PR URL; `decision/posted.<lane>` each other lane's. A second ship prints `STATUS=exists:<url>` (`LANE=<lane> STATUS=exists:<url>` for a lane).

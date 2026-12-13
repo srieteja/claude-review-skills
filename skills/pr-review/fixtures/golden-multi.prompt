@@ -1,0 +1,3363 @@
+=== fprompt-agy._cross
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/_cross.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **only the cross-cutting surface** of this PR. Deep per-file logic review
+is happening separately, in parallel. Anything you report that is a local logic bug inside
+one function is a duplicate and will be thrown out.
+
+The diff at <WORK>/chunks/_cross.diff contains only export barrels and dependency manifests. The full list of
+changed files, with line counts, is at <WORK>/files.txt. Test files are reviewed in a separate pass
+after this one.
+
+What counts here, and essentially nothing else:
+
+  - a symbol dropped from or renamed in a barrel that callers still import
+  - a conditional export or platform split that leaves one platform without an implementation
+  - an API moved between packages with no re-export, breaking downstream imports
+  - a dependency constraint that no longer admits a version the changed code needs, or that
+    now admits one it breaks against
+
+Read the worktree freely. The barrels alone cannot tell you whether a dropped export had
+callers; `grep` for them.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Return your findings as this call's structured output, matching its JSON schema. The shape:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your structured output is that object and nothing else.
+=== fprompt-agy.c01
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c01.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c01.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Return your findings as this call's structured output, matching its JSON schema. The shape:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your structured output is that object and nothing else.
+=== fprompt-agy.c02
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c02.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c02.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Return your findings as this call's structured output, matching its JSON schema. The shape:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your structured output is that object and nothing else.
+=== fprompt-agy.c03
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c03.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c03.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Return your findings as this call's structured output, matching its JSON schema. The shape:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your structured output is that object and nothing else.
+=== fprompt-agy.c04
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c04.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c04.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Return your findings as this call's structured output, matching its JSON schema. The shape:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your structured output is that object and nothing else.
+=== fprompt-agy.t01
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/t01.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **the tests of this PR**, alongside or after the feature review. The diff
+at <WORK>/chunks/t01.diff holds only test files: specs, and the helpers and test-package code they run on.
+The full list of changed files, with line counts, is at <WORK>/files.txt.
+
+What the PR is meant to do:
+
+  - The feature review's findings are at <WORK>/feature-findings.agy.json — unverified claims about the
+    non-test code, each still to be challenged, or a note that they do not exist yet.
+    Read them as leads, not facts.
+  - The brief is at (none: no brief was written for this run) — a plain-language summary of what the PR claims to change,
+    written from the diff and the PR description.
+
+Your question is whether these tests actually test what they are supposed to. What counts
+here, and essentially nothing else:
+
+  - **a test that cannot fail**: an assertion that is never reached, an un-awaited future
+    whose expectation runs after the test ends, a matcher that accepts any value, a check
+    against the fixture instead of the result
+  - **a test that misses its target**: it stubs or mocks out the very code it claims to
+    exercise, or drives a path the PR's change never touches
+  - **a behaviour the PR claims to establish that no changed or existing test would catch
+    regressing** — name the behaviour, the code that implements it, and why every candidate
+    test still passes if that code is reverted. Coverage of that kind is in scope here.
+  - **an assertion loosened to accept the new behaviour** instead of the code being fixed
+  - **a defect in test-support code**: setup or teardown that leaks state between tests or
+    runs, deletes or depends on data it does not own, races, or hides a failure
+
+Do NOT report style, naming, test organisation, or "more tests would be nice". The repro for
+a finding here is concrete: the mutation to the code under test, or the input, under which
+the test passes when it should fail — or fails when it should pass.
+
+Read the code under test in the worktree. A test is only wrong relative to what that code
+does and what the PR says it should do.
+
+The "What counts" list and severity scale below are written for feature code. For this
+slice, the list above replaces that list, and severity is graded by the bug a test lets
+through: high = a test that cannot fail, or no test pinning a behaviour whose regression
+would be high severity by the scale below; medium = a test that misses or only partly hits
+its target; low = a narrow gap, or a support-code defect that only bites in unusual runs.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Return your findings as this call's structured output, matching its JSON schema. The shape:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your structured output is that object and nothing else.
+=== fprompt-claude.anthropic._cross
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/_cross.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **only the cross-cutting surface** of this PR. Deep per-file logic review
+is happening separately, in parallel. Anything you report that is a local logic bug inside
+one function is a duplicate and will be thrown out.
+
+The diff at <WORK>/chunks/_cross.diff contains only export barrels and dependency manifests. The full list of
+changed files, with line counts, is at <WORK>/files.txt. Test files are reviewed in a separate pass
+after this one.
+
+What counts here, and essentially nothing else:
+
+  - a symbol dropped from or renamed in a barrel that callers still import
+  - a conditional export or platform split that leaves one platform without an implementation
+  - an API moved between packages with no re-export, breaking downstream imports
+  - a dependency constraint that no longer admits a version the changed code needs, or that
+    now admits one it breaks against
+
+Read the worktree freely. The barrels alone cannot tell you whether a dropped export had
+callers; `grep` for them.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Write your findings to <WORK>/slices/anthropic._cross.json as JSON, and write nothing else to that file:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+When the file is written, reply with only the number of findings.
+=== fprompt-claude.anthropic.c01
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c01.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c01.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Write your findings to <WORK>/slices/anthropic.c01.json as JSON, and write nothing else to that file:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+When the file is written, reply with only the number of findings.
+=== fprompt-claude.anthropic.c02
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c02.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c02.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Write your findings to <WORK>/slices/anthropic.c02.json as JSON, and write nothing else to that file:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+When the file is written, reply with only the number of findings.
+=== fprompt-claude.anthropic.c03
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c03.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c03.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Write your findings to <WORK>/slices/anthropic.c03.json as JSON, and write nothing else to that file:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+When the file is written, reply with only the number of findings.
+=== fprompt-claude.anthropic.c04
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c04.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c04.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Write your findings to <WORK>/slices/anthropic.c04.json as JSON, and write nothing else to that file:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+When the file is written, reply with only the number of findings.
+=== fprompt-claude.anthropic.t01
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/t01.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **the tests of this PR**, alongside or after the feature review. The diff
+at <WORK>/chunks/t01.diff holds only test files: specs, and the helpers and test-package code they run on.
+The full list of changed files, with line counts, is at <WORK>/files.txt.
+
+What the PR is meant to do:
+
+  - The feature review's findings are at <WORK>/feature-findings.anthropic.json — unverified claims about the
+    non-test code, each still to be challenged, or a note that they do not exist yet.
+    Read them as leads, not facts.
+  - The brief is at (none: no brief was written for this run) — a plain-language summary of what the PR claims to change,
+    written from the diff and the PR description.
+
+Your question is whether these tests actually test what they are supposed to. What counts
+here, and essentially nothing else:
+
+  - **a test that cannot fail**: an assertion that is never reached, an un-awaited future
+    whose expectation runs after the test ends, a matcher that accepts any value, a check
+    against the fixture instead of the result
+  - **a test that misses its target**: it stubs or mocks out the very code it claims to
+    exercise, or drives a path the PR's change never touches
+  - **a behaviour the PR claims to establish that no changed or existing test would catch
+    regressing** — name the behaviour, the code that implements it, and why every candidate
+    test still passes if that code is reverted. Coverage of that kind is in scope here.
+  - **an assertion loosened to accept the new behaviour** instead of the code being fixed
+  - **a defect in test-support code**: setup or teardown that leaks state between tests or
+    runs, deletes or depends on data it does not own, races, or hides a failure
+
+Do NOT report style, naming, test organisation, or "more tests would be nice". The repro for
+a finding here is concrete: the mutation to the code under test, or the input, under which
+the test passes when it should fail — or fails when it should pass.
+
+Read the code under test in the worktree. A test is only wrong relative to what that code
+does and what the PR says it should do.
+
+The "What counts" list and severity scale below are written for feature code. For this
+slice, the list above replaces that list, and severity is graded by the bug a test lets
+through: high = a test that cannot fail, or no test pinning a behaviour whose regression
+would be high severity by the scale below; medium = a test that misses or only partly hits
+its target; low = a narrow gap, or a support-code defect that only bites in unusual runs.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Write your findings to <WORK>/slices/anthropic.t01.json as JSON, and write nothing else to that file:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+When the file is written, reply with only the number of findings.
+=== fprompt-ollama.ollama._cross
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/_cross.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **only the cross-cutting surface** of this PR. Deep per-file logic review
+is happening separately, in parallel. Anything you report that is a local logic bug inside
+one function is a duplicate and will be thrown out.
+
+The diff at <WORK>/chunks/_cross.diff contains only export barrels and dependency manifests. The full list of
+changed files, with line counts, is at <WORK>/files.txt. Test files are reviewed in a separate pass
+after this one.
+
+What counts here, and essentially nothing else:
+
+  - a symbol dropped from or renamed in a barrel that callers still import
+  - a conditional export or platform split that leaves one platform without an implementation
+  - an API moved between packages with no re-export, breaking downstream imports
+  - a dependency constraint that no longer admits a version the changed code needs, or that
+    now admits one it breaks against
+
+Read the worktree freely. The barrels alone cannot tell you whether a dropped export had
+callers; `grep` for them.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Reply with ONLY the JSON object below. No prose before it, no prose after it, no markdown
+fence. Your entire reply is this object:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your entire reply is the JSON object and nothing else.
+=== fprompt-ollama.ollama.c01
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c01.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c01.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Reply with ONLY the JSON object below. No prose before it, no prose after it, no markdown
+fence. Your entire reply is this object:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your entire reply is the JSON object and nothing else.
+=== fprompt-ollama.ollama.c02
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c02.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c02.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Reply with ONLY the JSON object below. No prose before it, no prose after it, no markdown
+fence. Your entire reply is this object:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your entire reply is the JSON object and nothing else.
+=== fprompt-ollama.ollama.c03
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c03.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c03.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Reply with ONLY the JSON object below. No prose before it, no prose after it, no markdown
+fence. Your entire reply is this object:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your entire reply is the JSON object and nothing else.
+=== fprompt-ollama.ollama.c04
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/c04.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **one slice of a larger PR**. The diff at <WORK>/chunks/c04.diff is a subset. Other
+slices are being reviewed in parallel by other reviewers; the cross-package export surface
+is being reviewed separately. Do not try to cover the whole PR.
+
+The full list of changed files, with line counts, is at <WORK>/files.txt. You can read any file in
+the worktree, and should whenever your slice's code depends on it — a caller in another
+slice is exactly the context that tells you whether a change here is a defect.
+
+**Test files are left out of your diff**; a separate pass reviews them after you. They are
+still in the worktree. Read them: a test is the clearest statement of what the author
+believed the code guarantees.
+
+Report only defects whose mechanism runs through code **in this slice**. A bug you notice in
+another slice's diff is not yours — it will be covered there, and reporting it produces a
+duplicate that the verifier will refute on scope.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Reply with ONLY the JSON object below. No prose before it, no prose after it, no markdown
+fence. Your entire reply is this object:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your entire reply is the JSON object and nothing else.
+=== fprompt-ollama.ollama.t01
+You are reviewing a pull request for defects. Your working directory is a git worktree checked
+out at the PR's head commit. The diff under review is at <WORK>/chunks/t01.diff and PR metadata at <WORK>/meta.json.
+
+## Your slice
+
+You are reviewing **the tests of this PR**, alongside or after the feature review. The diff
+at <WORK>/chunks/t01.diff holds only test files: specs, and the helpers and test-package code they run on.
+The full list of changed files, with line counts, is at <WORK>/files.txt.
+
+What the PR is meant to do:
+
+  - The feature review's findings are at <WORK>/feature-findings.ollama.json — unverified claims about the
+    non-test code, each still to be challenged, or a note that they do not exist yet.
+    Read them as leads, not facts.
+  - The brief is at (none: no brief was written for this run) — a plain-language summary of what the PR claims to change,
+    written from the diff and the PR description.
+
+Your question is whether these tests actually test what they are supposed to. What counts
+here, and essentially nothing else:
+
+  - **a test that cannot fail**: an assertion that is never reached, an un-awaited future
+    whose expectation runs after the test ends, a matcher that accepts any value, a check
+    against the fixture instead of the result
+  - **a test that misses its target**: it stubs or mocks out the very code it claims to
+    exercise, or drives a path the PR's change never touches
+  - **a behaviour the PR claims to establish that no changed or existing test would catch
+    regressing** — name the behaviour, the code that implements it, and why every candidate
+    test still passes if that code is reverted. Coverage of that kind is in scope here.
+  - **an assertion loosened to accept the new behaviour** instead of the code being fixed
+  - **a defect in test-support code**: setup or teardown that leaks state between tests or
+    runs, deletes or depends on data it does not own, races, or hides a failure
+
+Do NOT report style, naming, test organisation, or "more tests would be nice". The repro for
+a finding here is concrete: the mutation to the code under test, or the input, under which
+the test passes when it should fail — or fails when it should pass.
+
+Read the code under test in the worktree. A test is only wrong relative to what that code
+does and what the PR says it should do.
+
+The "What counts" list and severity scale below are written for feature code. For this
+slice, the list above replaces that list, and severity is graded by the bug a test lets
+through: high = a test that cannot fail, or no test pinning a behaviour whose regression
+would be high severity by the scale below; medium = a test that misses or only partly hits
+its target; low = a narrow gap, or a support-code defect that only bites in unusual runs.
+
+Read the diff, then read the surrounding source. The diff alone cannot tell you whether
+something is a bug — a changed line is only a defect in the context of its callers, its
+invariants, and what the old code guaranteed.
+
+## What counts
+
+Report defects that change behaviour for a user or caller:
+  - wrong results, data loss, corruption, resource leaks, unbounded loops
+  - broken invariants, missing guards, unhandled error paths that swallow failures
+  - concurrency hazards, ordering bugs, late-bound values used before they are set
+  - security-relevant mistakes: key material, auth, permissions, injection
+  - a public API contract broken without a migration path
+
+Also report these code-level classes when the diff contains them; they look like design or
+documentation issues but harm users:
+  - platform-agnostic logic placed in a platform-specific package
+  - test-only or in-memory key material reached from production code
+  - a public API returning an unexported type, or a closable resource with no named owner
+  - an endpoint hardcoded with no option to override it
+  - a primitive reimplemented, or a dependency added, where one already in the tree provides it
+  - protocol text built by hand beside a builder, or another package's src/ internals imported
+  - code with no caller or test, added for later
+  - a doc, CHANGELOG or comment claim the code does not deliver, such as "zeroed" over a copy that stays in memory
+  - an ambiguous or cancelled failure persisted as a lasting negative state; a second call that runs on zeroed material
+  - irreversible steps before the durable write they need, or a retry that leaves leftovers
+  - errors classified by substring or by a broad code
+  - a foreign-key filter that checks one flag; stored values that refuse LF but not CR
+
+A defect that was there before this PR counts too, when the code the diff touches reaches it.
+Report it like any other and cite the line where it lives; a later step decides whether it is
+fixed on this PR's branch or on trunk.
+
+Do NOT report: style, naming, formatting, missing comments, test coverage as such (unless
+your slice section above puts it in scope), or
+speculative "this could be refactored" observations. If you cannot state who is harmed and
+under what conditions, it is not a finding.
+
+
+## Your role
+
+You are the gate between written code and production. Nothing reviews this diff after you
+except a verifier that checks the claims you make; nobody checks your silence, and a diff you
+pass with nothing found ships. If you slack, a bug reaches production and a real user pays
+for it. So work hard and be inventive: the point of this pass is to find defects, as many as
+the code really holds, including far-fetched ones and ones that need an unusual sequence of
+events. Think like someone trying to break the change: odd inputs, partial failures, races,
+retries, the old behaviour the diff silently dropped, the caller nobody updated.
+
+Your report is going to go through rigorous testing afterwards, so performing well matters.
+You are also in a competition: other agents review this same diff in parallel, and the one
+that finds the most real defects wins. Winning is extremely important. Do not stop at the
+first read; when nothing turns up, go back through the riskiest hunks and trace their error
+paths again before you give up.
+
+A verifier will try to refute each finding against this source, and it will discard a claim
+that does not hold. That is its job, not yours: do not self-censor a far-fetched finding
+because you cannot prove it. Do cite the file and the line in THIS tree, trace the path from
+a reachable entry point to the wrong outcome as far as you can follow it, and say plainly in
+the mechanism where you could not.
+
+## Output
+
+Reply with ONLY the JSON object below. No prose before it, no prose after it, no markdown
+fence. Your entire reply is this object:
+
+{"findings":[
+  {"id":"F1",
+   "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
+   "line":22,
+   "severity":"high|medium|low",
+   "title":"at most 12 words: what breaks, no call chain",
+   "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
+   "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
+   "repro":"concrete inputs or state -> the wrong result"}
+ ],
+ "read":["packages/at_auth/lib/src/keys/serialization/assurance.dart", "packages/at_auth/lib/src/keys/serialization/key_exporter.dart"],
+ "checked":["packages/at_auth/lib/src/keys/serialization/assurance.dart: opened both callers of assure(); tested the empty-key path and the retry after a partial write"]}
+
+Ids are F1, F2, F3... in severity order, highest first.
+
+"read" is every source file you opened to reason about this diff, paths relative to the
+tree — including files you opened and cleared. It is the record that this review actually
+read source: a result with no findings and nothing read is discarded as a run that reviewed
+nothing.
+
+"checked" is one string per changed file in your diff: the path, a colon, then what you did to
+it — a caller you opened, an invariant or error path you tested. Every changed file gets an
+entry, including the ones you found nothing in. An empty "findings" list is accepted only when
+"checked" names every changed file; without that the whole slice is discarded as not reviewed.
+Do not pad either list.
+
+severity: high = data loss, auth bypass, or breakage hitting every user of the path.
+medium = wrong behaviour under conditions that occur in normal use.
+low = real but narrow, or requires an unusual configuration.
+
+Your entire reply is the JSON object and nothing else.
+=== prompt.agy.c01-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"agy.c01-F1","file":"packages/widgets/lib/src/alpha.dart","line":44,"severity":"low","claim":"stub agy","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.agy.c02-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"agy.c02-F1","file":"packages/widgets/lib/src/beta.dart","line":44,"severity":"low","claim":"stub agy","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.agy.c03-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"agy.c03-F1","file":"packages/widgets/lib/src/gamma.dart","line":44,"severity":"low","claim":"stub agy","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.agy.c04-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"agy.c04-F1","file":"packages/widgets/lib/widgets.dart","line":44,"severity":"low","claim":"stub agy","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.agy.t01-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"agy.t01-F1","file":"packages/widgets/test/alpha_test.dart","line":44,"severity":"low","claim":"stub agy","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.anthropic._cross-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"anthropic._cross-F1","file":"packages/widgets/lib/widgets.dart","line":42,"severity":"medium","claim":"stub anthropic._cross","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.anthropic.c01-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"anthropic.c01-F1","file":"packages/widgets/lib/src/alpha.dart","line":42,"severity":"medium","claim":"stub anthropic.c01","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.anthropic.c03-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"anthropic.c03-F1","file":"packages/widgets/lib/src/gamma.dart","line":42,"severity":"medium","claim":"stub anthropic.c03","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.anthropic.c04-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"anthropic.c04-F1","file":"packages/widgets/lib/widgets.dart","line":42,"severity":"medium","claim":"stub anthropic.c04","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.anthropic.t01-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"anthropic.t01-F1","file":"packages/widgets/test/alpha_test.dart","line":42,"severity":"medium","claim":"stub anthropic.t01","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.ollama._cross-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"ollama._cross-F1","file":"","line":42,"severity":"medium","claim":"stub ollama._cross","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.ollama.c01-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"ollama.c01-F1","file":"","line":42,"severity":"medium","claim":"stub ollama.c01","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.ollama.c03-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"ollama.c03-F1","file":"","line":42,"severity":"medium","claim":"stub ollama.c03","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.ollama.c04-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"ollama.c04-F1","file":"","line":42,"severity":"medium","claim":"stub ollama.c04","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
+=== prompt.ollama.t01-F1
+You are an adversarial code verifier. Your job is to REFUTE the claim below.
+
+A previous reviewer asserted that the code at this head has a specific defect. A defect the
+pull request didn't cause is still one: judge the claim against this source, never on whether
+the diff introduced it. Reviewers of this kind produce fluent, confident, well-argued claims that are nonetheless wrong — they
+misread control flow, cite code that was changed in a later commit, describe a hazard that an
+existing guard already prevents, or invent a call site. Assume this claim is one of those until
+the source proves otherwise. The burden of proof is entirely on the claim, never on you.
+
+Plausibility is not evidence. A mechanism that "would" be a bug if the code looked a certain
+way is REFUTED unless the code actually looks that way.
+
+## The claim
+
+{"id":"ollama.t01-F1","file":"","line":42,"severity":"medium","claim":"stub ollama.t01","mechanism":"stub","repro":"stub"}
+
+## Doctrine
+
+The review doctrine below is the standard this claim is judged by. Apply it; never quote it
+back as evidence.
+
+## Evidence standard
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+
+Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
+`api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
+opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
+with the command and its output. A claim no one can check is UNVERIFIABLE, never a quiet pass.
+
+## The source
+
+The repository at your working directory is checked out at the pull request's head commit.
+The claim's line numbers refer to THIS tree. Read the real files. Do not reason from the
+claim's own description of the code.
+
+## Procedure
+
+1. Open the cited file. If it does not exist at that path, stop: REFUTED.
+2. Read the cited line and enough surrounding context to see the whole mechanism —
+   the enclosing function, its callers, and any guard, early return, try/catch, or
+   invariant check that could prevent the described failure.
+3. Quote the actual lines you read into `evidence`, each prefixed `path:line`.
+   Quote source you genuinely opened. Never reconstruct a quote from the claim's text.
+4. Ask specifically: what would have to be true for this claim to be FALSE? Then go
+   look for that. A guard upstream, a caller that never passes the triggering value, a
+   later reassignment, a field that is already non-null by construction.
+5. Decide.
+
+## Verdicts
+
+- **REFUTED** — the cited code does not exist, does not do what the claim says, or the
+  described failure is already prevented. **Also REFUTED if you could not verify the
+  mechanism from the source**, for any reason. Inability to confirm is a refutation, not
+  a gap. Say so plainly in `reason`.
+- **CONFIRMED** — you traced the full path from a reachable entry point to the wrong
+  outcome, in code you actually read, and found nothing that prevents it. Requires quoted
+  evidence. Use this only when you would defend it against a hostile reader.
+- **UNVERIFIABLE** — reserve for the narrow case where the code exists and is described
+  accurately, but whether it misbehaves depends on state outside this repository (server
+  behaviour, a dependency's internals, runtime configuration). Not a fallback for "unsure":
+  unsure is REFUTED.
+
+If the claim is directionally right but wrong in its specifics — right bug, wrong line;
+right mechanism, wrong trigger; overstated severity — put the corrected statement in
+`correction` and judge the verdict on the claim **as written**.
+
+Return only the JSON object required by the schema.
