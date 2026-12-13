@@ -1,6 +1,6 @@
 ---
 name: intense-review
-description: Adversarial review of a GitHub PR. Opus 5.5 at medium effort and Gemini 4 Neon (high) review the PR in parallel, then glm-5.3-flash over ollama tries to refute every finding under an evidence burden. There is no dollar cap. Use when the user says "/intense-review <number>" or asks for the deepest or most thorough review of a PR.
+description: Adversarial review of a GitHub PR. Opus 5.5 at medium effort and Gemini 4 Hydrogen (high) review the PR in parallel, then glm-5.3-flash over ollama tries to refute every finding under an evidence burden. There is no dollar cap. Use when the user says "/intense-review <number>" or asks for the deepest or most thorough review of a PR.
 ---
 
 # Intense PR review
