@@ -4,10 +4,9 @@
 #   stage 2  `refute` dispatches each finding to a validator, one call per claim
 #   stage 3  merge on claim id       -> ~/.reviews/<author>/<repo>/<N>/pr<N>-review.md
 #   stage 4  optional `gh pr comment`, confirmed every run
-#   stage 5  CONFIRMED findings by an author on PR_REVIEW_FIX_AUTHORS: autofix.sh opens a fix
-#            PR stacked on theirs and asks them to review it
 #
-# exit 4  stage 5 owed a fix PR and opened none (stale head, a refusal, a red test gate)
+# The findings are held: a review reports and never fixes. The report, merged.json and
+# inline.json are the record; a fix is /peer-review's decision or hand work.
 #
 # Targets bash 3.2 (macOS system bash): no mapfile, no `wait -n`, no assoc arrays.
 set -euo pipefail
@@ -65,8 +64,11 @@ CROSS_RE="${PR_REVIEW_CROSS_RE:-(pubspec\.yaml|/lib/[^/]+\.dart)\$}"
 # last-event.jq because refute reads model output too, and is also run on its own.
 LAST_EVENT='include "last-event"; last_event'
 POST=0
-INLINE=0; ASSUME_YES=0; KEEP=0; FINDINGS_IN=""; NO_CACHE=0; SONNET=0; NO_BRIEF=0; NO_BRIEF_WHY=--no-brief; NO_FIX=0
+INLINE=0; ASSUME_YES=0; KEEP=0; FINDINGS_IN=""; NO_CACHE=0; SONNET=0; NO_BRIEF=0; NO_BRIEF_WHY=--no-brief; PERSONA_FILE=""; PERSONA_TEXT=""; PERSONA_NAME=""; PERSONA_ID=""
 PIN="${PR_REVIEW_SHA:-}"
+# A --style names a checklist (styles/<name>.md) inlined into the finder and refuter prompts.
+# PR_REVIEW_STYLE is the env default; the flag wins.
+STYLE="${PR_REVIEW_STYLE:-}"
 
 die() { printf '\033[31mpr-review: %s\033[0m\n' "$*" >&2; exit 1; }
 [ -f "$HERE/agy-quota.sh" ] || die "missing $HERE/agy-quota.sh"
@@ -86,11 +88,14 @@ usage: pr-review.sh <pr> [options]     <pr>: N, owner/repo#N or a PR URL, run fr
   --yes               with --post, skip the prompt (for CI; posts unattended)
   --sonnet            find with $SONNET_MODEL instead of the opus default (cheaper)
   --no-brief          skip stage 0.5, the plain-language brief of the PR
+  --style <name>      inline styles/<name>.md (the house checks, e.g. gkc) into the finder and
+                      refuter prompts; PR_REVIEW_STYLE is the default, the flag wins
   --findings <file>   skip stage 1, validate an existing findings.json
   --jobs <n>          parallel validators (default $JOBS)
   --no-cache          ignore cached stage-1 slices for this head SHA
   --sha <commit>      review an ancestor of the PR head instead of the head
-  --no-fix            skip stage 5, the fix PR for a fix author's confirmed findings
+  --persona <file>    review through a reviewer-profile lens; local only (no --post, --inline,
+                      --yes, --findings), no fix PR, report under persona-<name>/
   --keep              keep the work directory for inspection
   -h, --help          this
 
@@ -107,8 +112,7 @@ models: picked from what this machine can reach (claude, agy, OLLAMA_API_KEY), b
      PR_REVIEW_JOBS PR_REVIEW_STAGE1_JOBS PR_REVIEW_CHUNK_BYTES PR_REVIEW_BUDGET_USD (or none)
      PR_REVIEW_TEST_RE PR_REVIEW_CROSS_RE PR_REVIEW_SHA PR_REVIEW_DIR (review store, default ~/.reviews)
      PR_REVIEW_SONNET_MODEL (what --sonnet selects)
-     PR_REVIEW_FIX_AUTHORS (alias PEER_REVIEW_FIX_AUTHORS; default none) -- stage 5,
-       with autofix.sh's AUTOFIX_* knobs; PR_REVIEW_AUTOFIX (the script run, for tests)
+     PR_REVIEW_STYLE (what --style selects; styles/<name>.md is inlined into both prompts)
      PR_REVIEW_BRIEF_MODEL PR_REVIEW_BRIEF_EFFORT PR_REVIEW_BRIEF_BUDGET_USD -- stage 0.5
 
   ollama anywhere: needs OLLAMA_API_KEY. The diff, claims and source it reads leave this
@@ -129,9 +133,10 @@ while [ $# -gt 0 ]; do
     --no-cache) NO_CACHE=1 ;;
     --sonnet) SONNET=1 ;;
     --no-brief) NO_BRIEF=1 ;;
-    --no-fix) NO_FIX=1 ;;
     --sha) PIN="$2"; shift ;;
+    --style) [ $# -ge 2 ] || die "--style needs a value"; STYLE="$2"; shift ;;
     --findings) FINDINGS_IN="$2"; shift ;;
+    --persona) [ $# -ge 2 ] || die "--persona needs a value"; PERSONA_FILE="$2"; shift ;;
     --jobs) require_posint --jobs "${2:-}" || exit 1; JOBS="$2"; shift ;;
     -h|--help) usage ;;
     -*) die "unknown option: $1" ;;
@@ -140,7 +145,36 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$PR" ] || usage
+# A persona is a local lens: refused before anything is fetched or spent. The helper validates
+# the file and prints the frame and the delimited block; the id keys the slice cache.
+if [ -n "$PERSONA_FILE" ]; then
+  [ "$POST" -eq 0 ] || die "--persona is local-only; drop --post"
+  [ "$INLINE" -eq 0 ] || die "--persona is local-only; drop --inline"
+  [ "$ASSUME_YES" -eq 0 ] || die "--persona is local-only; drop --yes"
+  [ -z "$FINDINGS_IN" ] || die "--persona needs stage 1; drop --findings"
+  PERSONA_NAME="$("$HERE/persona" --name "$PERSONA_FILE")" || exit 1
+  PERSONA_TEXT="$("$HERE/persona" --file "$PERSONA_FILE")" || exit 1
+  PERSONA_ID="$(cat "$HERE/lens/finder.txt"; printf '%s\n' "$PERSONA_TEXT")"
+  PERSONA_ID="$(printf '%s' "$PERSONA_ID" | cksum | awk '{print $1}')"
+  NO_FIX=1
+fi
 REF="$PR"; parse_pr_ref "$REF" || die "PR must be N, owner/repo#N or a PR URL, got: $REF"
+
+# A --style worth its name before anything is spent. Unknown is refused with the list of what
+# styles/ holds, so a typo does not turn into a review that silently missed its checks.
+if [ -n "$STYLE" ] && [ ! -r "$HERE/styles/$STYLE.md" ]; then
+  avail=""
+  if [ -d "$HERE/styles" ]; then
+    for f in "$HERE/styles"/*.md; do
+      [ -f "$f" ] || continue
+      n="${f##*/}"; n="${n%.md}"
+      avail="$avail $n"
+    done
+  fi
+  avail="${avail:- (none)}"
+  die "unknown style: $STYLE
+available styles:$avail"
+fi
 
 # Stage 1's finders: space-separated transport:model[@effort], one per transport. Resolved
 # after the arg loop so --sonnet, parsed above, beats the resolved finders.
@@ -174,7 +208,6 @@ ROOT="$(git rev-parse --show-toplevel)" || die "not inside a git repository"
 # once the metadata is fetched.
 REVIEW_ROOT="$(review_store)"
 [ -x "$HERE/refute" ] || die "refute is missing or not executable: $HERE/refute"
-AUTOFIX="${PR_REVIEW_AUTOFIX:-$HERE/autofix.sh}"
 
 # ------------------------------------------------------------ finders and refuter
 NFINDERS=0; SEEN=" "
@@ -273,11 +306,16 @@ if [ "$HAS_OLLAMA_FINDER" -eq 1 ] || [ "$R_TRANSPORT" = ollama ]; then
   # --max-budget-usd to give it.
   [ "$HAS_OLLAMA_FINDER" -eq 0 ] || [ -n "$TIMEOUT_BIN" ] \
     || warn "no timeout/gtimeout on PATH -- ollama slices run uncapped"
-  warn "ollama: the diff, claims and source it reads leave this machine for ollama.com"
+  warn "ollama: the diff, claims and source it reads leave this machine for ollama.com${PERSONA_FILE:+; persona text (reviewer handle, local paths) also leaves for ollama.com}"
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pr-review-${PR}.XXXXXX")"
 TREE="$WORK/tree"
+if [ -n "$PERSONA_TEXT" ]; then
+  # Blank-line-terminated, so the sed r that inserts them leaves the prompt's spacing intact.
+  { cat "$HERE/lens/finder.txt"; echo; } > "$WORK/persona.lens"
+  { printf '%s\n' "$PERSONA_TEXT"; echo; } > "$WORK/persona.block"
+fi
 TAB="$(printf '\t')"
 
 cleanup() {
@@ -302,6 +340,7 @@ AUTHOR="$(jq -r '.author.login // "unknown"' "$WORK/meta.json")"
 case "$AUTHOR" in ""|null) AUTHOR="unknown" ;; esac
 AUTHOR="${AUTHOR#app/}"
 OUTDIR="$(review_dir "$REVIEW_ROOT" "$AUTHOR" "$(repo_of_url "$URL")" "$PR")"
+[ -z "$PERSONA_NAME" ] || OUTDIR="$OUTDIR/persona-$PERSONA_NAME"
 OUT="$OUTDIR/pr${PR}-review.md"
 # The brief is a sibling of the report, never part of it: $OUT is what --post sends to
 # GitHub, and a summary of the author's own PR is noise on their PR. See SKILL.md.
@@ -530,9 +569,15 @@ review_slice() {
   out="$WORK/slices/$key.json"
   # The key covers the prompts this slice is built from, and only those: editing one must
   # invalidate old slices, and editing refute.prompt or another scope's file must not.
-  pid="$(cat "$HERE/review.prompt" "$HERE/scope/$scope.txt" \
+  # A style's checklist belongs to that key: a run with a different --style must not hit
+  # slices cached without it (or with another style), so the file is in the pid when named.
+  # The lens and persona placeholder lines are filtered out, so a run without a persona keeps
+  # the id it had before they existed; a persona run keys on its own id.
+  pid="$({ grep -v '^__LENS__$\|^__PERSONA__$\|^__STYLE__$' "$HERE/review.prompt"; cat "$HERE/scope/$scope.txt" \
              "$HERE/emit/$F_EMIT.head.txt" "$HERE/emit/$F_EMIT.tail.txt" ${F_SCHEMA:+"$F_SCHEMA"} \
+             ${STYLE:+"$HERE/styles/$STYLE.md"}; } \
            | cksum | awk '{print $1}')"
+  [ -z "$PERSONA_ID" ] || pid="$pid-p$PERSONA_ID"
   cache="$CACHE_ROOT/${SHA}-${pid}-${F_CACHE_TAG}"
   # A test slice's feature findings are its own transport's: that is all its gate waited for.
   if [ "$BRIEF_OK" -eq 1 ]; then findings_ref="(none: the feature review runs alongside this one)"
@@ -550,12 +595,23 @@ review_slice() {
   fi
   # Insertions run before the placeholder substitutions: emit/file.head.txt carries
   # __OUT__ of its own and has to be in the text before __OUT__ is resolved.
-  sed -e "/__SCOPE__/r $HERE/scope/$scope.txt" -e "/__SCOPE__/d" "$HERE/review.prompt" \
+  # A named style's checklist is inserted at __STYLE__; the marker is dropped either way, so
+  # an omitted --style leaves the assembled prompt byte-identical.
+  style_sed=(-e "/__STYLE__/d")
+  [ -z "$STYLE" ] || style_sed=(-e "/__STYLE__/r $HERE/styles/$STYLE.md" -e "/__STYLE__/d")
+  # The lens goes in with the scope and the persona block last, after every __X__ is resolved,
+  # so the profile's own text is never rewritten. Without a persona both lines are dropped.
+  if [ -n "$PERSONA_TEXT" ]; then lens_f="$WORK/persona.lens"; block_f="$WORK/persona.block"
+  else lens_f=/dev/null; block_f=/dev/null; fi
+  sed -e "/__SCOPE__/r $HERE/scope/$scope.txt" -e "/__SCOPE__/d" \
+      -e "/^__LENS__$/r $lens_f" -e "/^__LENS__$/d" "$HERE/review.prompt" \
+    | sed "${style_sed[@]}" \
     | sed -e "/__EMIT_TARGET__/r $HERE/emit/$F_EMIT.head.txt" -e "/__EMIT_TARGET__/d" \
     | sed -e "/__EMIT_CLOSE__/r $HERE/emit/$F_EMIT.tail.txt"  -e "/__EMIT_CLOSE__/d" \
     | sed -e "s|__DIFF__|$diff|g" -e "s|__META__|$WORK/meta.json|g" \
           -e "s|__FILES__|$WORK/files.txt|g" -e "s|__OUT__|$out|g" \
           -e "s|__FINDINGS__|$findings_ref|g" -e "s|__BRIEF__|$BRIEF_REF|g" \
+    | sed -e "/^__PERSONA__$/r $block_f" -e "/^__PERSONA__$/d" \
     > "$WORK/chunks/$key.prompt"
   case "$F_TRANSPORT" in
     anthropic)
@@ -572,7 +628,9 @@ review_slice() {
       # Direct call to ollama.com messages API via ollama_messages.py (zero dependency on claude binary / Anthropic quota).
       # The prompt points at files under $WORK (diff, file list, meta, brief): --allow-read makes
       # that one directory readable, beside the clone and read-only.
-      ( ollama_api_env ${TIMEOUT_BIN:+"$TIMEOUT_BIN" "$S1_TIMEOUT"} python3 "$HERE/../../lib/ollama_messages.py" \
+      # A persona run strips the GitHub credentials: the model runs Bash with the full env.
+      ( ollama_api_env ${PERSONA_TEXT:+env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR=/nonexistent} \
+          ${TIMEOUT_BIN:+"$TIMEOUT_BIN" "$S1_TIMEOUT"} python3 "$HERE/../../lib/ollama_messages.py" \
           --endpoint "$OLLAMA_ORIGIN/v1/messages" --model "$F_MODEL" \
           --prompt-file "$WORK/chunks/$key.prompt" --cwd "$TREE" --allow-read "$WORK" \
       ) > "$WORK/chunks/$key.json" 2>"$WORK/chunks/$key.err" || true
@@ -824,6 +882,7 @@ if [ "$COUNT" -eq 0 ]; then
     echo
     echo "$URL · reviewed at head \`$SHA\`"
     echo
+    [ -z "$PERSONA_NAME" ] || { echo "Reviewed through the \`$PERSONA_NAME\` lens. Refuter accuracy on lens classes is unmeasured."; echo; }
     if [ -n "$FINDINGS_IN" ]; then
       echo "**No findings** in $(basename "$FINDINGS_IN"); stage 1 was skipped."
     elif [ "$ANTHROPIC_RAN" -eq 1 ]; then
@@ -849,7 +908,8 @@ fi
 rc=0
 "$HERE/refute" --findings "$WORK/findings.json" --tree "$TREE" --root "$ROOT" \
   --work "$WORK" --jobs "$JOBS" --transport "$R_TRANSPORT" --model "$R_MODEL" \
-  --burden "$BURDEN" --timeout "$REFUTE_TIMEOUT" ${CROSS:+--cross} \
+  --burden "$BURDEN" --timeout "$REFUTE_TIMEOUT" ${CROSS:+--cross} ${PERSONA_TEXT:+--lens} \
+  ${STYLE:+--style "$STYLE"} \
   ${REFUTER_CHAIN:+--chain "$REFUTER_CHAIN"} || rc=$?
 case "$rc" in
   0) ;;
@@ -879,6 +939,7 @@ mv "$WORK/merged.routed" "$WORK/merged.json"
 jq -r -L "$HERE" -f "$HERE/report.jq" \
   --arg pr "$PR" --arg title "$TITLE" --arg url "$URL" --arg sha "$SHA" \
   --arg om "$LABELS" --arg gm "$R_LABEL" --arg same "$SAME_FAMILY" --arg burden "$BURDEN" --arg gaps "$GAPS" --arg gap_notes "$GAP_NOTES" \
+  --arg persona "$PERSONA_NAME" \
   "$WORK/merged.json" > "$OUT" || die "stage 3: report generation failed"
 # The record, not just the prose: merged.json is what anchors inline comments to
 # file:line, and meta.json pins the head SHA those lines were resolved against.
@@ -915,35 +976,3 @@ post() {
   say "posted to $URL"
 }
 post
-
-# ------------------------------------------------------------- stage 5: fix PRs
-# A fix author's CONFIRMED findings get fix PRs, one per lane (lanes.jq): what the PR introduced
-# stacked on its head as this review read it, what was already at its base on trunk's tip, and
-# with AUTOFIX_LINT=1 trunk's analyzer issues in the packages it touches. autofix.sh implements,
-# gates on the touched packages' tests, pushes, opens each and asks the author to review. A
-# lane that owed a PR and didn't open one is exit 4, never a quiet 0.
-CONFIRMED="$(jq '[.[] | select(.v.verdict == "CONFIRMED")] | length' "$OUTDIR/merged.json")"
-{ [ "$NO_FIX" -eq 0 ] && [ "$CONFIRMED" -gt 0 ] && is_fix_author "$AUTHOR"; } || exit 0
-[ -z "$PIN" ] || { say "stage 5: --sha reviewed a pinned commit, not the head -- no fix PR"; exit 0; }
-LANES="$(jq -r -L "$HERE" --arg s "$(jq -r .state "$OUTDIR/meta.json")" \
-  'include "lanes"; fix_lanes($s) | join(" ")' "$OUTDIR/merged.json")"
-[ "${AUTOFIX_LINT:-0}" != 1 ] || LANES="$LANES lint"
-say "stage 5: fix PRs for $AUTHOR's $CONFIRMED confirmed finding(s) -- lanes: $LANES"
-OWED=0; DEFERRED=0
-for lane in $LANES; do
-  rc=0
-  FIX="$(env -u AUTOFIX_MODE -u AUTOFIX_FROZEN AUTOFIX_LANE="$lane" AUTOFIX_REVIEWER="$AUTHOR" \
-    "$AUTOFIX" "$PR" "$SHA" "$ROOT" "$OUTDIR")" || rc=$?
-  printf '%s\n' "$FIX" | sed "s/^STATUS=/LANE=$lane STATUS=/"
-  case "$rc:$FIX" in
-    0:*STATUS=opened:*|0:*STATUS=exists:*|0:*STATUS=none*) ;;
-    0:*STATUS=dropped*) warn "stage 5: the trunk lane found nothing to fix on trunk -- dropped; see $OUT" ;;
-    # A rate-limited implementer is not a failure to fix: relay its deferral and its reset,
-    # and let the caller pause. Nothing is owed, so OWED stays clear.
-    75:*STATUS=deferred*) DEFERRED=1; warn "stage 5: #$PR is deferred ($lane lane, rate-limited); the findings stand in $OUT" ;;
-    *STATUS=stale*) OWED=1; warn "stage 5: #$PR moved past ${SHA:0:12} during the review -- NO fix PR opened ($lane lane); re-run the review" ;;
-    *) OWED=1; warn "stage 5: autofix opened NO fix PR for #$PR ($lane lane, exit $rc) -- see above; the findings stand in $OUT" ;;
-  esac
-done
-[ "$DEFERRED" = 0 ] || exit 75
-[ "$OWED" = 0 ] || exit 4

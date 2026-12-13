@@ -99,8 +99,9 @@ def section:
    ">\($gap_notes)", "")
  else empty end),
 
-"`\($sha[:12])` · [PR](\($url)) · found by \($om) · refuted by \($gm) ([method](#method))",
+"`\($sha[:12])` · [PR](\($url)) · found by \($om)\(if ($ARGS.named.persona // "") != "" then " through the `\($ARGS.named.persona)` lens" else "" end) · refuted by \($gm) ([method](#method))",
 "",
+(if ($ARGS.named.persona // "") != "" then ("> Refuter accuracy on lens classes is unmeasured.", "") else empty end),
 
 (if $c + $d == 0 then
   ("Every finding was refuted. Read the collapsed section below before trusting that — a wrong refutation looks exactly like a right one.",

@@ -8,7 +8,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export REVIEW_SKILLS_CONFIG=/nonexistent/review-skills-config
-unset OLLAMA_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY ANTHROPIC_USE_API_KEY
+unset ANTHROPIC_API_KEY GEMINI_API_KEY ANTHROPIC_USE_API_KEY
+# OLLAMA_API_KEY is exported beside the stubs that answer for it, further down.
 # Templated on purpose: BSD mktemp -d with no template ignores TMPDIR and lands in the
 # per-user /var/folders dir, which is unwritable under a Seatbelt sandbox.
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/pr-review-test.XXXXXX")"
@@ -24,7 +25,8 @@ export PR_REVIEW_INTENSE_DIR="$SANDBOX/reviews-intense"
 export PR_REVIEW_CHUNK_BYTES=1200
 export STUB_LOG="$SANDBOX/log"
 export REVIEW_SKILLS_LOCK_DIR="$SANDBOX/locks"
-# Every preset takes its first models.tsv rows; lib/models-test.sh covers auto resolution.
+# Every preset takes its first models.tsv rows -- whichever transport the row names; the stubs
+# answer for all three (models-test.sh covers auto resolution).
 export REVIEW_SKILLS_MODELS=manual REVIEW_SKILLS_CACHE="$SANDBOX/models-cache"
 # The refuter reads its doctrine before any model call. Keep it in the sandbox: the test
 # must never depend on (or read) the real ~/.reviews/SOUL.md.
@@ -90,6 +92,11 @@ bad() { printf '  \033[31m✗\033[0m %s\n' "$*"; fail=1; }
 check() { desc="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi; }
 # Stub logs are "$STUB_LOG/<kind>.<suffix>". logged/never: some/no log of a kind has a line
 # matching the ERE. every: at least one log of that kind exists, and all of them match.
+# every_any: the same over the first kind that has logs. The refuter's kind depends on its
+# transport: an agy refuter logs agy-refute, an ollama one rides claude and logs claude-refute.
+every_any() { local k e="$1"; shift
+  for k in "$@"; do every "$k" "$e" 2>/dev/null && return 0; done
+  return 1; }
 # Files, not cat | grep -q: under pipefail, grep quitting at its first match can SIGPIPE a
 # cat that is still writing, and a check that found what it wanted fails anyway.
 logged() { grep -qE -- "$2" "$STUB_LOG/$1".* 2>/dev/null; }
@@ -134,7 +141,16 @@ if [ -n "$schema" ]; then
   id="$(claim_id "$prompt")"
   printf '%s\n' "$prompt" > "$STUB_LOG/prompt.$id"
   printf '%s\n' "$schema" > "$STUB_LOG/schema.$id"
-  case "$id" in agy.c01*) v=REFUTED ;; anthropic.*) v=CONFIRMED ;; *) v=UNVERIFIABLE ;; esac
+  case "$id" in
+    # Prefixed ids (several finders) keep claude's own three-way; plain ids (one finder) are
+    # judged like the agy stub judges them: an ollama refuter — as in production, wrapped
+    # claude — then gives the same verdict mix as one routed through agy, for the merges the
+    # report and the fix gate read.
+    *.*)
+      case "$id" in agy.c01*) v=REFUTED ;; anthropic.*) v=CONFIRMED ;; *) v=UNVERIFIABLE ;; esac ;;
+    c01*|c03*) v=REFUTED ;;
+    *) v=CONFIRMED ;;
+  esac
   printf '[{"type":"system","subtype":"init"},{"type":"result","subtype":"success","structured_output":{"id":"%s","verdict":"%s","evidence":"stub.dart:1","reason":"stub"}},{"type":"system","subtype":"after"}]\n' "$id" "$v"
   exit 0
 fi
@@ -148,6 +164,7 @@ case "$prompt" in
     exit 0 ;;
   *"plain-language brief"*)
     stub_log claude-brief "$@"
+    printf '%s\n' "$prompt" > "$STUB_LOG/bprompt.claude"
     body="### What this PR does"
     i=0
     while [ $i -lt 12 ]; do
@@ -173,6 +190,7 @@ diff="$(printf '%s\n' "$prompt" | sed -n 's|.*The diff under review is at \([^ ]
 key="$(basename "${out%.json}")"
 # STUB_ORDER: one "key diff-bytes" line per slice, in the order slices start.
 [ -z "${STUB_ORDER:-}" ] || echo "$key $(wc -c < "$diff" | tr -d ' ')" >> "$STUB_ORDER"
+printf '%s\n' "$prompt" > "$STUB_LOG/fprompt-claude.$key"
 if [ -n "${STUB_QUOTA:-}" ]; then
   case "$key" in *c01)
     qtext="${STUB_QUOTA_TEXT:-}"; [ -n "$qtext" ] || qtext="You've hit your session limit · resets ${STUB_QUOTA_WHEN:-12:30am (Asia/Calcutta)}"
@@ -231,12 +249,13 @@ done
 # What lib/models.sh probes: the models agy serves, or nothing when STUB_AGY_DOWN is set.
 if [ "${1:-}" = models ]; then
   [ -z "${STUB_AGY_DOWN:-}" ] || { echo "not signed in" >&2; exit 1; }
-  printf 'gemini-3.8-flash-high\tGemini 3.8 Flash (high)\n'; exit 0
+  printf 'gemini-4-neon-high\tGemini 4 Neon (high)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (high)\ngemini-3.8-flash-high\tGemini 3.8 Flash (high)\n'; exit 0
 fi
 case "$schema" in
   *findings.schema.json)
     stub_log agy-find "$@"
     diff="$(printf '%s\n' "$p" | sed -n 's|.*The diff under review is at \([^ ]*\) and.*|\1|p' | head -1)"
+    printf '%s\n' "$p" > "$STUB_LOG/fprompt-agy.$(basename "$diff" .diff)"
     first="$(sed -n 's|^+++ b/||p' "$diff" | head -1)"
     # Real agy reports a spent model on stderr only; the stdout envelope has no is_error.
     if [ -n "${STUB_AGY_QUOTA:-}" ]; then
@@ -261,21 +280,114 @@ case "$schema" in
     ;;
 esac
 STUB
-# Stage 5's autofix, stubbed for every run, so a fix author's review never opens a real PR. Logs its mode, reviewer and argv; answers STUB_AUTOFIX_STATUS.
+# The ollama transport, stubbed at the same seams as the two models above, so a suite run uses
+# whatever transport models.tsv's first reachable row names. models.sh probes ollama.com with
+# curl: the models it serves, then a key check; STUB_OLLAMA_IDS is what it serves, the same var
+# models-test.sh drives. Anything else stays the real curl.
+export OLLAMA_API_KEY=stub-key STUB_OLLAMA_IDS="deepseek-v4.1-flash glm-5.3 glm-5.3-flash"
+REAL_CURL="$(command -v curl)"
+sed "s|__REAL_CURL__|$REAL_CURL|" <<'STUB' > "$SANDBOX/stub/curl"
+#!/usr/bin/env bash
+case "$*" in
+  */v1/models*) printf '{"data":[%s]}' "$(printf '%s' "${STUB_OLLAMA_IDS-deepseek-v4.1-flash glm-5.3 glm-5.3-flash}" \
+                    | tr ' ' '\n' | sed 's/.*/{"id":"&"}/' | paste -sd, -)" ;;
+  */v1/messages*) cat > /dev/null; printf 200 ;;
+  *) exec __REAL_CURL__ "$@" ;;
+esac
+STUB
+chmod +x "$SANDBOX/stub/curl"
+# The ollama finder is the direct client (lib/ollama_messages.py): it has no model binary to
+# stub, so the intercept is python3 answering with the client's own result envelope, steered by
+# the same STUB_ variables as the claude stub's slice branch. Its calls log apart (ollama-find):
+# the claude-find checks are about the anthropic transport's argv, which the ollama client has
+# none of (no effort, no budget, no user settings to hide).
+REAL_PY="$(command -v python3)"
+sed "s|__REAL_PY__|$REAL_PY|" <<'STUB' > "$SANDBOX/stub/python3"
+#!/usr/bin/env bash
+case "$*" in
+  *ollama_messages.py*) ;;
+  *) exec __REAL_PY__ "$@" ;;
+esac
+. "$(dirname "$0")/log.sh"
+model=""; prompt_file=""; prev=""
+for a in "$@"; do
+  case "$prev" in --model) model="$a" ;; --prompt-file) prompt_file="$a" ;; esac
+  prev="$a"
+done
+key="$(basename "${prompt_file%.prompt}")"
+cp "$prompt_file" "$STUB_LOG/fprompt-ollama.$key"
+{ echo "GH_TOKEN=${GH_TOKEN-<unset>}"; echo "GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}"; echo "GH_CONFIG_DIR=${GH_CONFIG_DIR-<unset>}"; } > "$STUB_LOG/pyenv.$key"
+diff="$(dirname "$prompt_file")/$key.diff"
+prompt="$(cat "$prompt_file" 2>/dev/null)"
+stub_log ollama-find "model=$model" "prompt-file=$prompt_file"
+# ok_envelope <findings-json>: the client's success envelope, its result the findings string.
+ok_envelope() { jq -cn --arg r "$1" \
+  '{type:"result",total_cost_usd:0,subtype:"success",is_error:false,num_turns:1,result:$r}'; }
+err_envelope() { # <status> <result-text>: the client's failure envelope for a refused call
+  jq -cn --arg rt "$2" --argjson st "$1" \
+    '{type:"result",total_cost_usd:0,subtype:"error",is_error:true,api_error_status:$st,num_turns:0,result:$rt}'
+}
+first="$(sed -n 's|^+++ b/||p' "$diff" | head -1)"
+# STUB_ORDER: one "key diff-bytes" line per slice, in the order slices start.
+[ -z "${STUB_ORDER:-}" ] || echo "$key $(wc -c < "$diff" | tr -d ' ')" >> "$STUB_ORDER"
+if [ -n "${STUB_QUOTA:-}" ]; then
+  case "$key" in *c01)
+    qtext="${STUB_QUOTA_TEXT:-}"; [ -n "$qtext" ] || qtext="You've hit your session limit · resets ${STUB_QUOTA_WHEN:-12:30am (Asia/Calcutta)}"
+    st="${STUB_QUOTA_STATUS:-429}"
+    # The client reads a refused call back as a plain HTTP error: no rate_limit_event of its
+    # own, so STUB_QUOTA_RESETSAT stays claude-shaped and is not reproduced. The reset named
+    # in the wording (or, for one the shell cannot read, the flat fallback) answers as-is.
+    echo "ollama_messages error $st: $qtext" >&2
+    err_envelope "$st" "HTTP $st: $qtext"
+    exit 1 ;; esac
+  sleep 4711; exit 1
+fi
+if [ -n "${STUB_EMPTY:-}" ]; then
+  chk="$(sed -n 's|^diff --git a/.* b/||p' "$diff" | jq -R '. + ": traced callers"' | jq -sc .)"
+  [ -z "${STUB_NOCHECK:-}" ] || chk='[]'
+  rd='["x"]'; [ -z "${STUB_NOREAD:-}" ] || rd='[]'
+  ok_envelope "$(printf '{"findings":[],"read":%s,"checked":%s}' "$rd" "$chk")"
+  exit 0
+fi
+case "$key" in *c02)
+  echo 'stub: simulated limit at /Users/someone/private/path' >&2
+  printf '{"type":"result","total_cost_usd":0.42,"subtype":"error","is_error":true,"num_turns":3,"result":"HTTP 500: stub"}\n'
+  exit 1 ;; esac
+# A test slice records what context it was handed: how many feature findings the file it was
+# pointed at holds, and whether the brief it was pointed at exists.
+case "$key" in *t[0-9][0-9])
+  ff="$(printf '%s\n' "$prompt" | sed -n 's|.*feature review.s findings are at \([^ ]*\) .*|\1|p' | head -1)"
+  br="$(printf '%s\n' "$prompt" | sed -n 's|.*The brief is at \([^ ]*\) .*|\1|p' | head -1)"
+  { echo "n=$(jq '.findings|length' "$ff" 2>/dev/null || echo missing)"
+    if [ -s "$br" ]; then echo brief=yes; else echo brief=none; fi
+  } > "$(mktemp "$STUB_LOG/tctx.XXXXXX")" ;;
+esac
+# STUB_HOLD: stay live for that long, recording how many slices are live at once.
+if [ -n "${STUB_HOLD:-}" ]; then
+  mkdir -p "$STUB_LOG/live"; : > "$STUB_LOG/live/$$"
+  ls "$STUB_LOG/live" | wc -l | tr -d ' ' >> "$STUB_LOG/maxlive.n"
+  sleep "$STUB_HOLD"; rm -f "$STUB_LOG/live/$$"
+fi
+case "$key" in
+  *_cross) sleep "${STUB_SLOW_CROSS:-0}" ;;
+  *c[0-9][0-9]) sleep "${STUB_SLOW_FEATURES:-0}" ;;
+esac
+sleep "${STUB_SLOW_CLAUDE:-0}"
+ok_envelope "$(printf '{"findings":[{"id":"%s","file":"%s","line":42,"severity":"medium","claim":"stub %s","mechanism":"stub","repro":"stub"}],"read":["x"],"checked":[]}' \
+  "${STUB_ID:-F1}" "$first" "$key")"
+exit 0
+STUB
+chmod +x "$SANDBOX/stub/python3"
+# The autofix tripwire: on PATH and named by PR_REVIEW_AUTOFIX, so a run that ever reaches for
+# it leaves a log. A review holds its findings and fixes nothing; the regression block counts
+# these and expects zero.
 cat > "$SANDBOX/stub/autofix" <<'STUB'
 #!/usr/bin/env bash
-f="$(mktemp "$STUB_LOG/autofix.XXXXXX")"
-lane="${AUTOFIX_LANE:-stacked}"; echo "$lane" >> "$STUB_LOG/lanes"
-{ echo "MODE=${AUTOFIX_MODE:-}"; echo "LANE=$lane"; echo "REVIEWER=${AUTOFIX_REVIEWER:-}"; for a; do echo "arg=$a"; done; } > "$f"
-# STUB_AUTOFIX_STATUS_<lane> answers that lane alone, over STUB_AUTOFIX_STATUS.
-eval "st=\${STUB_AUTOFIX_STATUS_$lane:-\${STUB_AUTOFIX_STATUS:-opened:https://github.com/acme/widgets/pull/99}}"
-echo "STATUS=$st"
-[ -z "${STUB_AUTOFIX_RESUME:-}" ] || echo "RESUME_AT=$STUB_AUTOFIX_RESUME"
-exit "${STUB_AUTOFIX_RC:-0}"
+: > "$(mktemp "$STUB_LOG/autofix.XXXXXX")"
 STUB
 chmod +x "$SANDBOX/stub/claude" "$SANDBOX/stub/agy" "$SANDBOX/stub/autofix"
 export PR_REVIEW_AUTOFIX="$SANDBOX/stub/autofix"
-unset PR_REVIEW_FIX_AUTHORS PEER_REVIEW_FIX_AUTHORS AUTOFIX_MODE AUTOFIX_LANE AUTOFIX_LINT
+unset PR_REVIEW_FIX_AUTHORS PEER_REVIEW_FIX_AUTHORS
 
 # ------------------------------------------------------------------- jq filters
 # Pure, so checked on fixtures before any stubbed run.
@@ -455,7 +567,7 @@ for ext in json err prompt reason; do
 done
 check "the reason file carries the finder's stderr" grep -q 'simulated limit' "$FAILED_DIR/c02.reason"
 check "the report names why the slice produced nothing" \
-  grep -q '`c02`: error_during_execution after 3 turns' "$REPORT"
+  grep -qE '`c02`: (error_during_execution|error) after [0-9] turns' "$REPORT"
 check "the finder's stderr stays out of the report" absent "$REPORT" 'simulated limit'
 check "the finder's stderr stays out of the inline payload" absent "$INLINE" 'simulated limit'
 touch "$FAILED_DIR/zz.reason"
@@ -463,16 +575,23 @@ grep -qE '^\| c0[0-9]-F1 ' "$REPORT" \
   && ok "finding ids are namespaced by slice" || bad "ids not namespaced — stage 3 join is unsafe"
 grep -q '<details>' "$REPORT" \
   && ok "refuted findings kept in the collapsed section" || bad "refuted findings vanished"
-check "the refuter ran inside the tree, not the caller's cwd" every agy-refute '^cwd=.*/tree$'
+check "the refuter ran inside the tree, not the caller's cwd" every_any '^cwd=.*/tree$' agy-refute claude-refute
 check "the default refuter prompt carries the strict burden" logged prompt 'Inability to confirm is a refutation'
 check "the refuter judges the code at this head, not only what the PR introduced" \
   logged prompt 'asserted that the code at this head has a specific defect'
 check "merged.json carries a route on every finding" \
   jq -e 'length > 0 and all(.[]; .route == "introduced" or .route == "pre-existing")' "$MERGED"
 check "the report shows each finding's route" grep -qE '· (introduced|pre-existing)$' "$REPORT"
-check "the default finder ran at medium" every claude-find '^arg=medium$'
-check "the default finder is budget-capped" every claude-find '^arg=--max-budget-usd$'
-check "the finder ran without your settings and hooks" every claude-find '^arg=--setting-sources$'
+if ls "$STUB_LOG"/claude-find.* >/dev/null 2>&1; then
+  # An anthropic-first tsv: the slice argv is what carries the transport's own knobs.
+  check "the default finder ran at medium" every claude-find '^arg=medium$'
+  check "the default finder is budget-capped" every claude-find '^arg=--max-budget-usd$'
+  check "the finder ran without your settings and hooks" every claude-find '^arg=--setting-sources$'
+else
+  # An ollama-first tsv: the finder is the direct client. It has no effort and no budget (the
+  # client reports no cost), reads no user settings, and its slice timeout is its only ceiling.
+  check "the default (ollama) finder was the direct client" logged ollama-find 'arg=model='
+fi
 
 # ------------------------------------------------------------------ stage 0.5 brief
 check "the brief was written beside the report" test -f "$BRIEF"
@@ -511,7 +630,7 @@ zero_run() { d="$SANDBOX/zero-$1"; shift
   env PR_REVIEW_DIR="$d" STUB_EMPTY=1 PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" \
     "$@" "$HERE/pr-review.sh" "$PIN_PR" --no-cache > "$d.log" 2>&1 || true
   ZREPORT="$d/$AUTHOR/widgets/$PIN_PR/pr${PIN_PR}-review.md"; }
-zero_run anthropic
+zero_run anthropic PR_REVIEW_FINDERS=anthropic:claude-opus-5-5
 check "the anthropic finder ran: a plain No findings headline" grep -q '^\*\*No findings\.\*\* .* reviewed the diff' "$ZREPORT"
 TWO=(PR_REVIEW_FINDERS="anthropic:claude-opus-5-5 agy:gemini-x" PR_REVIEW_REFUTER=agy:gemini-y)
 zero_run both-ran "${TWO[@]}"
@@ -562,7 +681,8 @@ echo "quota — the first session-limit result stops stage 1"
 d="$SANDBOX/quota"; start=$SECONDS; rc=0
 # Watchdog: without the fail-fast the run would wait out every slice; this ends them so a
 # regression fails the timing check instead of hanging the suite.
-( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711'; done ) & watchdog=$!
+# `|| true`: under set -e one no-match tick (slices not started yet) used to kill the watchdog.
+( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711' || true; done ) & watchdog=$!
 env PR_REVIEW_DIR="$d" STUB_QUOTA=1 PR_REVIEW_STAGE1_JOBS=3 PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" \
   "$HERE/pr-review.sh" "$PIN_PR" --no-cache > "$d.log" 2>&1 || rc=$?
 check "the run fails" test "$rc" -ne 0
@@ -589,7 +709,7 @@ check "  nothing was written outside the review store" test ! -e "$SANDBOX/x"
 echo "quota — stage 1 reports when the limit lifts"
 quota_run() {  # quota_run <name> <reset text> -- stdout in $d.out, stderr in $d.log
   d="$SANDBOX/$1"; rc=0
-  ( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711'; done ) & watchdog=$!
+  ( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711' || true; done ) & watchdog=$!
   env PR_REVIEW_DIR="$d" STUB_QUOTA=1 STUB_QUOTA_WHEN="$2" AUTOFIX_DEFER_FALLBACK=1000 PR_REVIEW_STAGE1_JOBS=3 \
     PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "$HERE/pr-review.sh" "$PIN_PR" --no-cache > "$d.out" 2> "$d.log" || rc=$?
   kill "$watchdog" 2>/dev/null || true; pkill -f '[s]leep 4711' 2>/dev/null || true
@@ -610,7 +730,7 @@ check "  RESUME_AT is the flat fallback" sh -c "t=\$(sed -n 's/^RESUME_AT=//p' '
 # The scheduler treats $WORK/quota as the signal and may kill the worker at once, then read
 # quota.reset. The reset has to be on disk before the signal appears, not after it.
 d="$SANDBOX/quota-reset"; rc=0; t=$(( $(date +%s) + 7200 ))
-( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711'; done ) & watchdog=$!
+( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711' || true; done ) & watchdog=$!
 env PR_REVIEW_DIR="$d" STUB_QUOTA=1 STUB_QUOTA_WHEN="$(clock "$t") (UTC)" PR_REVIEW_STAGE1_JOBS=3 \
   PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "$HERE/pr-review.sh" "$PIN_PR" --no-cache --keep > "$d.out" 2> "$d.log" || rc=$?
 kill "$watchdog" 2>/dev/null || true; pkill -f '[s]leep 4711' 2>/dev/null || true
@@ -648,7 +768,7 @@ check "limit wording with a reset time: exits 75" test "$rc" -eq 75
 check "  with a RESUME_AT" grep -q '^RESUME_AT=' "$d.out"
 # A rejected window whose resetsAt is 0 is no reset time: the flat fallback applies.
 d="$SANDBOX/quota-zero"; rc=0
-( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711'; done ) & watchdog=$!
+( for ((_n=0;_n<30;_n++)); do sleep 2; pkill -f '[s]leep 4711' || true; done ) & watchdog=$!
 env PR_REVIEW_DIR="$d" STUB_QUOTA=1 STUB_QUOTA_RESETSAT=0 AUTOFIX_DEFER_FALLBACK=1000 PR_REVIEW_STAGE1_JOBS=3 \
   PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "$HERE/pr-review.sh" "$PIN_PR" --no-cache > "$d.out" 2> "$d.log" || rc=$?
 kill "$watchdog" 2>/dev/null || true; pkill -f '[s]leep 4711' 2>/dev/null || true
@@ -681,7 +801,10 @@ done
 
 echo "refuter — a claude model on the login"
 d="$SANDBOX/claude-refuter"
-env PR_REVIEW_DIR="$d" PR_REVIEW_REFUTER=anthropic:claude-refuter-x PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" \
+# The finder is pinned anthropic: the same-family warning is about the refuter sitting in the
+# measured finder's own family, and only the anthropic transport's family is measured.
+env PR_REVIEW_DIR="$d" PR_REVIEW_FINDERS=anthropic:claude-opus-5-5 PR_REVIEW_REFUTER=anthropic:claude-refuter-x \
+  PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" \
   "$HERE/pr-review.sh" "$PIN_PR" --no-brief > "$d.log" 2>&1 || { cat "$d.log"; bad "claude-refuter run exited non-zero"; }
 check "PR_REVIEW_REFUTER takes an anthropic model" logged claude-refute '^arg=claude-refuter-x$'
 check "  the report names it" grep -q 'claude-refuter-x' "$d/$AUTHOR/widgets/$PIN_PR/pr${PIN_PR}-review.md"
@@ -700,6 +823,17 @@ check "the refuter is the one the chain names" logged agy-refute 'gemini-chain-x
 # of the skill directory (symlinks, lib included) whose refute logs its argv and runs the real one.
 # Probes are stubbed so agy, ollama and claude all answer.
 echo "refuter chain — the default is the reachable rows of the preset, in table order"
+# The chain's expected order comes from the rows, and the repo's tsv varies with the suite's
+# runs (both orders are exercised). This section pins its own tsv -- it tests chain
+# construction, not resolution; lib/models-test.sh resolves the repo tsv's own rows.
+cat > "$SANDBOX/chain.tsv" <<'TSV'
+regular	finder	anthropic:claude-opus-5-5@medium
+regular	finder	agy:gemini-4-neon-high
+regular	finder	ollama:glm-5.3-flash
+regular	refuter	agy:gemini-4-hydrogen-high
+regular	refuter	ollama:glm-5.3-flash
+regular	refuter	anthropic:claude-opus-5-5
+TSV
 MIR="$SANDBOX/mirror"; mkdir -p "$MIR/skills/pr-review" "$SANDBOX/stub-net"
 ln -s "$HERE/../../lib" "$MIR/lib"
 for f in "$HERE"/../*; do [ "$f" = "$HERE" ] || ln -s "$f" "$MIR/skills/$(basename "$f")"; done
@@ -722,13 +856,14 @@ chmod +x "$SANDBOX/stub-net/curl"
 chain_run() {  # chain_run <name> [VAR=val...]: the --chain refute was given, "-" when none
   d="$SANDBOX/chain-$1"; shift; rm -f "$SANDBOX/refute.args"
   env PR_REVIEW_DIR="$d" REVIEW_SKILLS_MODELS=auto REVIEW_SKILLS_CACHE="$d-cache" OLLAMA_API_KEY=k-oll \
+    REVIEW_SKILLS_MODELS_TSV="$SANDBOX/chain.tsv" \
     PATH="$SANDBOX/stub-net:$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "$@" \
     "$MIR/skills/pr-review/pr-review.sh" "$PIN_PR" --no-brief --no-cache > "$d.log" 2>&1 || true
   [ -s "$SANDBOX/refute.args" ] || { echo "refute was not run"; return 1; }
   awk 'p { print; found = 1; exit } $0 == "--chain" { p = 1 } END { if (!found) print "-" }' "$SANDBOX/refute.args"
 }
 check "no pins, every row reachable: agy, then ollama, then claude" \
-  test "$(chain_run default)" = "agy:gemini-3.8-flash-high ollama:glm-5.3-flash anthropic:claude-opus-5-5"
+  test "$(chain_run default)" = "agy:gemini-4-hydrogen-high ollama:glm-5.3-flash anthropic:claude-opus-5-5"
 check "an unreachable row (agy signed out) is skipped" \
   test "$(chain_run noagy STUB_AGY_DOWN=1)" = "ollama:glm-5.3-flash anthropic:claude-opus-5-5"
 check "PR_REVIEW_REFUTER pins a single refuter: no chain" test "$(chain_run pin PR_REVIEW_REFUTER=agy:gemini-pin)" = "-"
@@ -982,7 +1117,7 @@ check "the refuter prompt drops the strict rule" never prompt 'Inability to conf
 check "every claim got a verdict" jq -e 'all(.[]; .v.verdict != "ERROR")' "$IMERGED"
 check "UNVERIFIABLE findings survive into the report" grep -q 'UNVERIFIABLE' "$IREPORT"
 check "the report names the opus finder" grep -q 'claude-opus-5-5/medium' "$IREPORT"
-check "the report names the gemini finder" grep -q 'gemini-3.8-flash-high' "$IREPORT"
+check "the report names the gemini finder" grep -q 'gemini-4-neon-high' "$IREPORT"
 check "the report names the refuter" grep -q 'glm-5.3-flash' "$IREPORT"
 check "a regular pin in config.env does not reach intense" absent "$IREPORT" 'regular-pin'
 check "the report states the evidence burden" grep -q 'counter-evidence' "$IREPORT"
@@ -1040,74 +1175,28 @@ check "the e2e package's code was reviewed" \
   jq -e 'any(.[]; (.id | startswith("t")) and (.file | startswith("tests/at_end2end_test/")))' "$TO_DIR/merged.json"
 check "the test pass ran on #8" grep -qE '    t[0-9][0-9] ' "$SANDBOX/run7.log"
 
-# ------------------------------------------------------------- stage 5: fix PR
-echo "stage 5 -- a fix PR stacked on a fix author's PR"
-META5="$PR_REVIEW_DIR/$AUTHOR/widgets/$PIN_PR/meta.json"
+# ---------------------------------------------------------- findings are held
+# /pr-review reviews and holds: a fix author's CONFIRMED finding opens nothing. The autofix
+# stub above is the tripwire -- if a run ever reaches for it, its log count says so.
+echo "findings are held -- a fix author's CONFIRMED finding opens nothing"
 fix_run() {
   rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"; rc=0
-  PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "$HERE/pr-review.sh" "$PIN_PR" --no-brief "$@" > "$SANDBOX/fix.log" 2>&1 || rc=$?
+  PR_REVIEW_FIX_AUTHORS="$AUTHOR" PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" \
+    "$HERE/pr-review.sh" "$PIN_PR" --no-brief "$@" > "$SANDBOX/fix.log" 2>&1 || rc=$?
 }
 fixes() { ls "$STUB_LOG"/autofix.* 2>/dev/null | wc -l | tr -d ' '; }
-upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" fix_run
+fix_run
 check "precondition: the stub review confirmed a finding" \
   jq -e 'any(.[]; .v.verdict == "CONFIRMED")' "$PR_REVIEW_DIR/$AUTHOR/widgets/$PIN_PR/merged.json"
-check "precondition: lanes.jq sends #$PIN_PR's findings to trunk alone" \
-  test "$(lanes_of "$(jq -r .state "$META5")" "$(cat "$PR_REVIEW_DIR/$AUTHOR/widgets/$PIN_PR/merged.json")")" = trunk
-check "a fix author's PR: one autofix per lane, here trunk" test "$(cat "$STUB_LOG/lanes")" = trunk
-check "  one-shot, not prepare" every autofix '^MODE=$'
-check "  on the PR" every autofix "^arg=$PIN_PR\$"
-check "  at the head the review read" every autofix "^arg=$(jq -r .headRefOid "$META5")\$"
-check "  in the repo under review" every autofix "^arg=$FIXTURE_ROOT\$"
-check "  asking the author to review the fix" every autofix "^REVIEWER=$AUTHOR\$"
+check "a fix author's PR: no autofix" test "$(fixes)" = 0
 check "  exits 0" test "$rc" = 0
-check "  reports the opened PR, by lane" grep -q '^LANE=trunk STATUS=opened:' "$SANDBOX/fix.log"
-
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" AUTOFIX_LINT=1 fix_run
-check "AUTOFIX_LINT=1: the lint lane runs last" test "$(paste -sd' ' "$STUB_LOG/lanes")" = "trunk lint"
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" AUTOFIX_LINT=1 STUB_AUTOFIX_STATUS_lint=none fix_run
-check "  nothing to lint: exits 0" test "$rc" = 0
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" AUTOFIX_LINT=1 STUB_AUTOFIX_STATUS_lint=none STUB_AUTOFIX_RC=1 fix_run
-check "  a lane that fails: exits 4" test "$rc" = 4
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" STUB_AUTOFIX_STATUS=dropped fix_run
-check "trunk found nothing to fix: exits 0" test "$rc" = 0
-check "  and says the finding was dropped" grep -q 'dropped' "$SANDBOX/fix.log"
-
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" fix_run --no-fix
-check "--no-fix: no autofix" test "$(fixes)" = 0
-check "  exits 0" test "$rc" = 0
-PR_REVIEW_FIX_AUTHORS="" fix_run
-check "an empty fix-author list: no autofix" test "$(fixes)" = 0
-PR_REVIEW_FIX_AUTHORS="nobody" fix_run
-check "an author not on the list: no autofix" test "$(fixes)" = 0
-PEER_REVIEW_FIX_AUTHORS="$AUTHOR" fix_run
-check "PEER_REVIEW_FIX_AUTHORS is an alias" test "$(fixes)" = 1
-PR_REVIEW_FIX_AUTHORS="nobody, $(upper "$AUTHOR")" fix_run
-check "the list is comma-separated and case-blind" test "$(fixes)" = 1
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" fix_run --sha "$(jq -r .headRefOid "$META5")"
-check "--sha: a pinned review opens no fix PR" test "$(fixes)" = 0
-check "  and says why" grep -q 'pinned' "$SANDBOX/fix.log"
-
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" STUB_AUTOFIX_STATUS="exists:https://x/pull/98" fix_run
-check "a fix PR already open: exits 0" test "$rc" = 0
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" STUB_AUTOFIX_STATUS=stale STUB_AUTOFIX_RC=1 fix_run
-check "the head moved during the review: exits 4" test "$rc" = 4
-check "  and says no fix PR was opened" grep -q 'NO fix PR' "$SANDBOX/fix.log"
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" STUB_AUTOFIX_STATUS=none STUB_AUTOFIX_RC=1 fix_run
-check "autofix failed: exits 4" test "$rc" = 4
-check "  and says no fix PR was opened" grep -q 'NO fix PR' "$SANDBOX/fix.log"
-PR_REVIEW_FIX_AUTHORS="$AUTHOR" STUB_AUTOFIX_STATUS=deferred STUB_AUTOFIX_RC=75 STUB_AUTOFIX_RESUME=1793300000 fix_run
-check "a rate-limited implementer: exits 75" test "$rc" = 75
-check "  relaying the lane's deferral" grep -qx 'LANE=trunk STATUS=deferred' "$SANDBOX/fix.log"
-check "  and when to resume" grep -qx 'RESUME_AT=1793300000' "$SANDBOX/fix.log"
-check "  not reported as an owed PR" absent "$SANDBOX/fix.log" 'NO fix PR'
 
 rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"; rc=0
 PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" OLLAMA_API_KEY=test-key-not-real PR_REVIEW_FIX_AUTHORS="$AUTHOR" \
-  STUB_AUTOFIX_STATUS=stale STUB_AUTOFIX_RC=1 \
   "$HERE/../intense-review/intense-review.sh" "$PIN_PR" --no-brief > "$SANDBOX/fix.log" 2>&1 || rc=$?
-check "intense-review: the same stage 5, and its exit 4" test "$rc" = 4
+check "intense-review: the same -- no autofix" test "$(fixes)" = 0
+check "  exits 0" test "$rc" = 0
 
 # ------------------------------------------------- store layout, config, PR references
 echo "store layout, config file, PR references"
@@ -1123,15 +1212,11 @@ store_run env PR_REVIEW_DIR="$SANDBOX/moved" OLLAMA_API_KEY=test-key-not-real \
 check "  and follows PR_REVIEW_DIR" test -f "$SANDBOX/moved/_intense/alice/widgets/7/pr7-review.md"
 
 CFG="$SANDBOX/config.env"
-printf 'PR_REVIEW_FIX_AUTHORS=alice\nPR_REVIEW_DIR=%s\n' "$SANDBOX/from-config" > "$CFG"; chmod 600 "$CFG"
-store_run env -u PR_REVIEW_FIX_AUTHORS REVIEW_SKILLS_CONFIG="$CFG" "$HERE/pr-review.sh" 7 --no-brief
+printf 'PR_REVIEW_DIR=%s\n' "$SANDBOX/from-config" > "$CFG"; chmod 600 "$CFG"
+store_run env REVIEW_SKILLS_CONFIG="$CFG" "$HERE/pr-review.sh" 7 --no-brief
 check "the config file sets the store" test -f "$SANDBOX/from-config/alice/widgets/7/pr7-review.md"
-check "the config file sets the fix authors" test "$(fixes)" = 1
-store_run env PR_REVIEW_FIX_AUTHORS= REVIEW_SKILLS_CONFIG="$CFG" "$HERE/pr-review.sh" 7 --no-brief
-check "the environment beats the config file" test "$(fixes)" = 0
-store_run env -u PR_REVIEW_FIX_AUTHORS -u PEER_REVIEW_FIX_AUTHORS REVIEW_SKILLS_CONFIG=/nonexistent \
-  "$HERE/pr-review.sh" 7 --no-brief
-check "with no fix authors configured, no fix PR" test "$(fixes)" = 0
+store_run env PR_REVIEW_DIR="$SANDBOX/env-wins" REVIEW_SKILLS_CONFIG="$CFG" "$HERE/pr-review.sh" 7 --no-brief
+check "the environment beats the config file" test -f "$SANDBOX/env-wins/alice/widgets/7/pr7-review.md"
 
 store_run "$HERE/pr-review.sh" acme/widgets#7 --no-brief
 check "owner/repo#N is accepted" test -f "$SANDBOX/home/.reviews/alice/widgets/7/pr7-review.md"
@@ -1143,6 +1228,238 @@ check "  naming both repos" grep -q 'other/thing.*acme/widgets' "$SANDBOX/store.
 check "  before anything is spent" nolog claude-find
 store_run "$HERE/pr-review.sh" 7x
 check "junk is refused" test "$rc" = 1
+
+# ------------------------------------------------------------------------ --style
+# A --style names a checklist (styles/<name>.md) inlined into the finder's slices and the
+# refuter's claims. The refuter's assembled prompts land in $STUB_LOG/prompt.* (both stubs); a
+# finder's are read from the kept work dir's chunks, which is why these runs pass --keep.
+echo "style — the checklist a --style names is inlined into both prompts"
+none_have() { # none_have <text> <file>... -- no named file contains it (a missing file counts as none)
+  t="$1"; shift
+  local f
+  for f in "$@"; do [ -f "$f" ] || continue; grep -qF -- "$t" "$f" && return 1; done
+  return 0; }
+all_refuter_prompts() { # all_refuter_prompts <text> -- every refuter prompt logged holds <text>, none holds __STYLE__
+  local f
+  for f in "$STUB_LOG"/prompt.*; do [ -f "$f" ] || return 1
+    grep -qF -- "$1" "$f" || return 1
+    ! grep -qF '__STYLE__' "$f" || return 1
+  done; return 0; }
+# Pinned models: these cases are about the style plumbing, not about which row resolves (models
+# order is lib/models-test.sh's business), so both transports the stubs answer for are named.
+STYLE_FINDERS=(PR_REVIEW_FINDERS="anthropic:claude-opus-5-5@medium" PR_REVIEW_REFUTER="agy:gemini-3.8-flash-high")
+style_run() { # style_run <dir-suffix> [env assignments...] -- <cmd>...; sets rc, style_wd
+  d="$1"; shift; rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"; rc=0
+  env PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "${STYLE_FINDERS[@]}" PR_REVIEW_DIR="$SANDBOX/style-$d" \
+    "$@" > "$SANDBOX/style.log" 2>&1 || rc=$?
+  style_wd="$(ls -td "$SANDBOX"/pr-review-7.* 2>/dev/null | head -1)"
+}
+style_run bogus "$HERE/pr-review.sh" 7 --no-brief --style bogus
+check "an unknown --style exits 1" test "$rc" = 1
+check "  listing the styles that exist" grep -q 'available styles: gkc' "$SANDBOX/style.log"
+check "  before anything is spent" nolog claude-find
+style_run envbogus env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief
+check "PR_REVIEW_STYLE alone is validated too" grep -q 'unknown style: nosuch' "$SANDBOX/style.log"
+check "  and before anything is spent" nolog claude-find
+
+style_run gkc env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
+check "the env default alone selects the style (runs clean)" test "$rc" = 0
+check "the finder prompt carries the gkc checklist" grep -qF 'No second public path' "$style_wd"/chunks/*.prompt
+check "  with the header saying it adds to the rulebook" grep -qF 'in addition to whatever rulebook' "$style_wd"/chunks/c01.prompt
+check "  and no marker survives in the finder prompt" none_have '__STYLE__' "$style_wd"/chunks/c01.prompt
+check "the refuter prompt carries the checklist too, without the marker" all_refuter_prompts 'No second public path'
+
+style_run flagwins env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep --style gkc
+check "the --style flag beats a bogus PR_REVIEW_STYLE" test "$rc" = 0
+check "  and the run is still a gkc one" grep -qF 'No second public path' "$style_wd"/chunks/c01.prompt
+
+style_run plain "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
+check "an omitted --style still runs" test "$rc" = 0
+check "  and the finder prompt has no checklist" none_have 'No second public path' "$style_wd"/chunks/c01.prompt
+check "  and neither does the refuter's" none_have 'No second public path' "$STUB_LOG"/prompt.*
+
+style_run gkc1 env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --keep
+style_run gkc2 env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --keep
+check "a styled rerun resumes from cache under the same style" grep -q 'cached' "$SANDBOX/style.log"
+
+# ------------------------------------------------------- D1: the neutral prompts, byte for byte
+# Characterisation, captured at baseline (GOLDEN_CAPTURE=1 rewrites fixtures/golden-*): every
+# finder prompt (all transports, c/t/_cross slices) and refuter prompt of a no-persona run, with
+# the work dir normalised, and the slice cache's directory names, must not move.
+echo "D1 -- a run without --persona is byte-identical to before"
+MULTI="anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high ollama:glm-5.3"
+# prun <name> <pr-review args...>: a stubbed run into $SANDBOX/l-<name> (stub logs), its output in
+# l-<name>.out, its exit status in $prc. FIND (finders), PD (store), PTMP (TMPDIR, so the slice
+# cache) and PENV (extra VAR=value words) steer it. Fake tokens, never real ones.
+prun() {
+  local n="$1"; shift
+  LD="$SANDBOX/l-$n"; rm -rf "$LD"; mkdir -p "$LD"; prc=0
+  # shellcheck disable=SC2086
+  env -u GH_CONFIG_DIR STUB_LOG="$LD" FIXTURE_GH_LOG="$LD/gh.log" \
+    PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" OLLAMA_API_KEY=test-key-not-real \
+    PR_REVIEW_FINDERS="${FIND:-$MULTI}" PR_REVIEW_REFUTER="${REF:-agy:gemini-y}" \
+    PR_REVIEW_DIR="${PD:-$PR_REVIEW_DIR}" TMPDIR="${PTMP:-$TMPDIR}" \
+    GH_TOKEN=fake-gh-token-1 GITHUB_TOKEN=fake-github-token-2 ${PENV:-} \
+    "$HERE/pr-review.sh" "$PIN_PR" "$@" > "$LD.out" 2>&1 || prc=$?
+}
+golden_text() {
+  local f
+  for f in $(ls "$1"/fprompt-* "$1"/prompt.* 2>/dev/null | LC_ALL=C sort); do
+    printf '=== %s\n' "$(basename "$f")"
+    sed 's|[^ "()]*/pr-review-[0-9]*\.[A-Za-z0-9]*|<WORK>|g' "$f"
+  done
+}
+cache_dirs() { ls "$1/pr-review-cache" 2>/dev/null | sed 's/^[0-9a-f]\{40\}-/<SHA>-/' | LC_ALL=C sort; }
+golden_check() { # <name> <logdir> <ptmp>
+  local g="$HERE/fixtures/golden-$1"
+  if [ -n "${GOLDEN_CAPTURE:-}" ]; then
+    golden_text "$2" > "$g.prompt"; cache_dirs "$3" > "$g.cache"; ok "D1: captured golden-$1"
+  else
+    check "D1: $1 prompts match golden-$1.prompt" cmp -s <(golden_text "$2") "$g.prompt"
+    check "D1: $1 slice cache directory names unchanged" cmp -s <(cache_dirs "$3") "$g.cache"
+  fi
+}
+mkdir -p "$SANDBOX/gt1"
+PTMP="$SANDBOX/gt1" FIND="anthropic:claude-opus-5-5@medium" prun g1 --no-brief
+check "D1: the regular run succeeded" test "$prc" = 0
+golden_check regular "$LD" "$SANDBOX/gt1"
+mkdir -p "$SANDBOX/gt2"
+PTMP="$SANDBOX/gt2" prun g2 --no-brief
+check "D1: the three-finder run succeeded" test "$prc" = 0
+golden_check multi "$LD" "$SANDBOX/gt2"
+mkdir -p "$SANDBOX/gt3"
+PTMP="$SANDBOX/gt3" REF=anthropic:claude-refuter-x PENV="PR_REVIEW_BURDEN=evidence PR_REVIEW_CROSS=1" \
+  FIND="anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high" prun g3 --no-brief
+check "D1: the evidence-burden run succeeded" test "$prc" = 0
+golden_check intense "$LD" "$SANDBOX/gt3"
+
+# ------------------------------------------------------------------------- --persona
+echo "--persona -- a reviewer lens on the finders"
+PERS="$HERE/fixtures/persona-ok.md"
+PD="$SANDBOX/rv-o1" prun o1a --persona
+check "O1: --persona with no value is refused" test "$prc" = 1
+check "O1:   saying it needs a value" grep -q 'needs a value' "$LD.out"
+PD="$SANDBOX/rv-o1" prun o1b --persona "$SANDBOX/no-such-persona.md" --no-brief
+check "O1: an unreadable persona file is refused" test "$prc" = 1
+check "O1:   as pr-review: persona: cannot read" grep -q 'pr-review: persona: cannot read' "$LD.out"
+check "O1:   before gh is called" test ! -s "$LD/gh.log"
+check "O1:   before any finder runs" bash -c '! ls "$0"/fprompt-* >/dev/null 2>&1' "$LD"
+
+PD="$SANDBOX/rv-o2" prun o2 --persona "$PERS" --no-cache --no-brief
+O2="$LD"
+check "precondition: the persona run exits 0" test "$prc" = 0
+fp_count() { ls "$O2"/fprompt-"$1".* 2>/dev/null | wc -l | tr -d ' '; }
+check "O2: every transport ran slices of every kind" bash -c '
+  for t in claude agy ollama; do
+    ls '"$O2"'/fprompt-$t.*_cross '"$O2"'/fprompt-$t.*c01 '"$O2"'/fprompt-$t.*t01 >/dev/null || exit 1
+  done'
+lens_head='Also in scope for this run: five evidence classes'
+every_fprompt() { local f; [ "$(ls "$O2"/fprompt-* 2>/dev/null | wc -l)" -ge 9 ] || return 1
+  for f in "$O2"/fprompt-*; do "$@" "$f" || return 1; done; }
+once() { [ "$(grep -cF -- "$2" "$1")" = 1 ]; }
+before() { # <file> <first> <second>: first literal's line precedes the second's
+  local a b; a="$(grep -nF -- "$2" "$1" | head -1 | cut -d: -f1)"; b="$(grep -n -- "$3" "$1" | head -1 | cut -d: -f1)"
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
+has_block() { once "$1" '<<<PERSONA persona-ok' && once "$1" '>>>END PERSONA' \
+  && before "$1" '<<<PERSONA persona-ok' '^## Output'; }
+has_lens() { once "$1" "## $lens_head" && before "$1" "## $lens_head" '^Read the diff, then'; }
+literal_out() { [ "$(grep -cF -- '__OUT__' "$1")" = 1 ]; }
+no_leftover() { ! grep -qE '__(FILES|LENS|PERSONA)__' "$1"; }
+check "O2: every finder prompt holds the persona block once, above ## Output" every_fprompt has_block
+check "O2: every finder prompt holds finder.txt once, right after the scope section" every_fprompt has_lens
+check "O2: the profile's own __OUT__ survives verbatim (inserted after the substitutions)" every_fprompt literal_out
+check "O2: finder.txt's __FILES__ is resolved; no placeholder is left" every_fprompt no_leftover
+frame_first() { before "$1" '## Reviewer profile: persona-ok' '^<<<PERSONA '; }
+check "O2: the frame precedes the block" every_fprompt frame_first
+check "O2: the pubspec gates name the first file and exclude the cross slice" \
+  grep -q "never in the cross-cutting slice" "$O2/fprompt-claude.anthropic.c01"
+check "O2: file/line stays in this slice's diff" \
+  grep -q "must$" "$O2/fprompt-claude.anthropic.c01"
+
+# O3 (characterisation): a run without a persona carries none of it, anywhere.
+PD="$SANDBOX/rv-o3" prun o3 --no-cache --no-brief
+O3="$LD"
+check "O3: the neutral run exits 0" test "$prc" = 0
+check "O3: no persona, lens or placeholder text in any finder or refuter prompt" bash -c \
+  '! grep -lE "PERSONA|__LENS__|__PERSONA__|evidence classes|Reviewer profile" "$0"/fprompt-* "$0"/prompt.*' "$O3"
+check "O3: the fake tokens reach a neutral ollama finder" bash -c \
+  'for f in "$0"/pyenv.*; do grep -q "^GH_TOKEN=fake-gh-token-1$" "$f" && grep -q "^GITHUB_TOKEN=fake-github-token-2$" "$f" && grep -q "^GH_CONFIG_DIR=<unset>$" "$f" || exit 1; done; ls "$0"/pyenv.* >/dev/null' "$O3"
+
+# O9: a persona run launches the ollama finder without GitHub credentials.
+check "O9: the ollama finder runs with GH_TOKEN and GITHUB_TOKEN unset, GH_CONFIG_DIR=/nonexistent" bash -c \
+  'for f in "$0"/pyenv.*; do grep -q "^GH_TOKEN=<unset>$" "$f" && grep -q "^GITHUB_TOKEN=<unset>$" "$f" && grep -q "^GH_CONFIG_DIR=/nonexistent$" "$f" || exit 1; done; ls "$0"/pyenv.* >/dev/null' "$O2"
+check "O9: the offsite warning names the persona text" \
+  grep -q 'persona text (reviewer handle, local paths) also leaves for ollama.com' "$O2.out"
+check "O3: without a persona the warning is the old one" absent "$O3.out" 'persona text'
+
+# O5: the refuter stays neutral, but gets the engine's classes.
+check "O5: persona-run refuter prompts exist" ls "$O2"/prompt.*
+check "O5: each holds refuter.txt once" bash -c \
+  'for f in "$0"/prompt.*; do [ "$(grep -c "^## Evidence classes$" "$f")" = 1 ] || exit 1; done' "$O2"
+check "O5: none holds persona text or markers" bash -c \
+  '! grep -lE "PERSONA|STATS-SENTINEL|persona-ok|Reviewer profile" "$0"/prompt.*' "$O2"
+
+# O4: the cache, in both directions.
+echo "  cache: neutral -> persona -> persona -> neutral"
+PTMP="$SANDBOX/c4"; mkdir -p "$PTMP"; export PTMP
+fresh_lines() { grep -cE '^ +[A-Za-z0-9._]+ +[0-9]+ finding\(s\)' "$1" || true; }
+cached_lines() { grep -c ' cached ' "$1" || true; }
+PD="$SANDBOX/rv-o4" prun o4a --no-brief
+check "O4: the neutral run fills the cache" test "$(cached_lines "$LD.out")" = 0
+PD="$SANDBOX/rv-o4" prun o4b --persona "$PERS" --no-brief
+check "O4: neutral then persona: the persona run succeeds" test "$prc" = 0
+check "O4:   and takes nothing from the neutral slices" test "$(cached_lines "$LD.out")" = 0
+PD="$SANDBOX/rv-o4" prun o4c --persona "$PERS" --no-brief
+check "O4: persona again: every slice is cached" \
+  bash -c '[ "$(grep -c " cached " "$0")" -gt 0 ] && ! grep -qE "^ +[A-Za-z0-9._]+ +[0-9]+ finding" "$0"' "$LD.out"
+PD="$SANDBOX/rv-o4" prun o4d --no-brief
+check "O4: neutral again: every slice is cached" \
+  bash -c '[ "$(grep -c " cached " "$0")" -gt 0 ] && ! grep -qE "^ +[A-Za-z0-9._]+ +[0-9]+ finding" "$0"' "$LD.out"
+unset PTMP
+
+# O6: the report, apart from the neutral one.
+PD="$SANDBOX/rv-o6" prun o6a --no-brief
+O6N="$SANDBOX/rv-o6/alice/widgets/$PIN_PR/pr${PIN_PR}-review.md"
+cp "$O6N" "$SANDBOX/o6-neutral.md"
+PD="$SANDBOX/rv-o6" prun o6b --persona "$PERS" --no-brief
+O6P="$SANDBOX/rv-o6/alice/widgets/$PIN_PR/persona-persona-ok/pr${PIN_PR}-review.md"
+check "O6: a persona run writes its report under persona-<name>/" test -s "$O6P"
+check "O6:   whose header names the lens" grep -q 'through the `persona-ok` lens' "$O6P"
+check "O6:   and says the refuter's accuracy on lens classes is unmeasured" \
+  grep -q 'Refuter accuracy on lens classes is unmeasured\.' "$O6P"
+check "O6:   and carries no persona text" absent "$O6P" 'STATS-SENTINEL|AFTER-SENTINEL'
+check "O6:   with its merged.json beside it" test -s "$(dirname "$O6P")/merged.json"
+check "O6: the neutral report is byte-identical" cmp -s "$O6N" "$SANDBOX/o6-neutral.md"
+FIND="anthropic:claude-opus-5-5@medium" PD="$SANDBOX/rv-o6z" PENV="STUB_EMPTY=1" prun o6c --persona "$PERS" --no-brief
+check "O6: a persona run with no findings names the lens too" \
+  grep -q 'through the `persona-ok` lens' "$SANDBOX/rv-o6z/alice/widgets/$PIN_PR/persona-persona-ok/pr${PIN_PR}-review.md"
+
+# O7: a lens is local: it never posts, and it needs a stage 1.
+for fl in --post --inline --yes; do
+  PD="$SANDBOX/rv-o7" prun o7 --persona "$PERS" "$fl" --no-brief
+  check "O7: --persona $fl is refused" test "$prc" = 1
+  check "O7:   saying so" grep -q -- "--persona is local-only; drop $fl" "$LD.out"
+  check "O7:   before gh is called" test ! -s "$LD/gh.log"
+done
+printf '{"findings":[]}\n' > "$SANDBOX/f.json"
+PD="$SANDBOX/rv-o7" prun o7f --persona "$PERS" --findings "$SANDBOX/f.json"
+check "O7: --persona --findings is refused" test "$prc" = 1
+check "O7:   saying so" grep -q -- '--persona needs stage 1; drop --findings' "$LD.out"
+
+# O8: a persona run opens no fix PR, even for a fix author.
+PD="$SANDBOX/rv-o8" PENV="PR_REVIEW_FIX_AUTHORS=$AUTHOR" prun o8 --persona "$PERS" --no-brief
+check "O8: a fix author's persona run exits 0" test "$prc" = 0
+check "O8:   writes the persona report" test -s "$SANDBOX/rv-o8/alice/widgets/$PIN_PR/persona-persona-ok/pr${PIN_PR}-review.md"
+check "O8:   and makes no autofix call" bash -c '! ls "$0"/autofix.* >/dev/null 2>&1' "$LD"
+
+# O10: the brief never sees the persona or the classes.
+mkdir -p "$SANDBOX/c10"
+PD="$SANDBOX/rv-o10" PTMP="$SANDBOX/c10" PENV="PR_REVIEW_DIAGRAM=0" prun o10 --persona "$PERS" --no-cache
+check "O10: the brief ran in a persona run" test -s "$LD/bprompt.claude"
+check "O10: its prompt holds no persona or lens text" absent "$LD/bprompt.claude" 'PERSONA|Reviewer profile|evidence classes|STATS-SENTINEL'
+
+# persona helper: its own suite (file contract, no network)
+check "persona-test.sh: the persona file contract" "$HERE/persona-test.sh"
 
 [ "$fail" -eq 0 ] && { echo; printf '\033[32mall offline checks passed\033[0m\n'; } \
                   || { echo; printf '\033[31moffline checks FAILED\033[0m\n'; }
