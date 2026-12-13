@@ -711,7 +711,7 @@ def distill(llm=None, now=None, since=None):
                     try:
                         text = _find(p, rid)["text"]
                     except (KeyError, TypeError):
-                        pass
+                        pass  # report-only: a rule with no stored text is still listed by id and op
                 applied_rules.append({"id": rid, "op": op.get("op"), "text": text})
         p["distilled"] = sorted(done | valid)
         saved = save_profile(p, "distill: %d applied, %d rejected" % (applied, len(rejected)), now)
@@ -824,7 +824,7 @@ def ollama_call(prompt, model, timeout=900):
         try:
             os.unlink(pf)
         except OSError:
-            pass
+            pass  # best-effort cleanup of our own temp prompt file; the call's result already stands
 
 
 def verify_llm(spec, model):
