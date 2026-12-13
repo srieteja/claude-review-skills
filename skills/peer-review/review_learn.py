@@ -678,7 +678,7 @@ def distill(llm=None, now=None, since=None):
             try:
                 return parse_ts(e["ts"]) >= since
             except (KeyError, TypeError, ValueError):
-                return False
+                return False  # an event with no readable ts cannot be placed in the window; it stays in the store, so a later unbounded distill still sees it
         new = [e for e in new if fresh(e)]
     if not new:
         return {"events": 0, "applied": 0, "rejected": 0, "version": p["version"]}
@@ -868,7 +868,7 @@ def daily(since, llm=None, model=None, model_note=None, now=None):
     if llm is not None:
         try:
             res = distill(llm=llm, now=now, since=since_dt)
-        except Exception as exc:  # a broken store or a bad batch: the report still lands
+        except Exception as exc:  # a broken store or a bad batch: the report still lands, and names the error under ## Error
             res = {"events": 0, "applied": 0, "rejected": 0, "error": str(exc)}
 
     date = now.astimezone(timezone.utc).strftime("%Y-%m-%d")

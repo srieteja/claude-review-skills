@@ -31,9 +31,10 @@ flowchart LR
 ## Run it
 
 ```bash
-~/.claude/skills/peer-review/peer-review.sh <PR-NUMBER> [--no-cache|--keep|--findings f|--jobs n]
+~/.claude/skills/peer-review/peer-review.sh <PR-NUMBER> [--no-cache|--keep|--findings f|--jobs n|--style name]
 ```
 
+- `--style <name>` picks a review style from `styles/` (see `pr-review`). `--persona` is refused here: a frozen decision comes from the neutral review.
 - **Launch in the background.** In Claude Code use `run_in_background: true`. An intense review runs slices of up to 60m per finder.
 - **Run from inside the PR's repository**, outside the Claude Code sandbox (`gh` reads its token from the keychain), with `dart` and `flutter` on `PATH` (a fix's test gate needs both). A fix needs `origin`, including any push URL, to be the PR's repo.
 - **Env:**
