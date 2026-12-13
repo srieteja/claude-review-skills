@@ -567,7 +567,7 @@ for ext in json err prompt reason; do
 done
 check "the reason file carries the finder's stderr" grep -q 'simulated limit' "$FAILED_DIR/c02.reason"
 check "the report names why the slice produced nothing" \
-  grep -qE '`c02`: (error_during_execution|error) after [0-9] turns' "$REPORT"
+  grep -q '`c02`: error_during_execution after 3 turns' "$REPORT"
 check "the finder's stderr stays out of the report" absent "$REPORT" 'simulated limit'
 check "the finder's stderr stays out of the inline payload" absent "$INLINE" 'simulated limit'
 touch "$FAILED_DIR/zz.reason"
@@ -1258,6 +1258,15 @@ style_run bogus "$HERE/pr-review.sh" 7 --no-brief --style bogus
 check "an unknown --style exits 1" test "$rc" = 1
 check "  listing the styles that exist" grep -q 'available styles: gkc' "$SANDBOX/style.log"
 check "  before anything is spent" nolog claude-find
+for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw /tmp/pr-review-style-pwn')"; do
+  style_run badname "$HERE/pr-review.sh" 7 --no-brief --style "$bad"
+  check "a --style outside the name rule is refused ($(printf '%s' "$bad" | tr '\n' '~'))" test "$rc" = 1
+  check "  with the name rule in the message" grep -q 'invalid style name' "$SANDBOX/style.log"
+  check "  before anything is spent" nolog claude-find
+done
+check "  and no injected sed command ran" test ! -e /tmp/pr-review-style-pwn
+style_run envbad env PR_REVIEW_STYLE='../README' "$HERE/pr-review.sh" 7 --no-brief
+check "PR_REVIEW_STYLE is held to the name rule too" grep -q 'invalid style name' "$SANDBOX/style.log"
 style_run envbogus env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief
 check "PR_REVIEW_STYLE alone is validated too" grep -q 'unknown style: nosuch' "$SANDBOX/style.log"
 check "  and before anything is spent" nolog claude-find

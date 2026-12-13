@@ -580,6 +580,24 @@ class TestDaily(Profile):
         self.assertIn("## Error", text)
         self.assertIn("no verify-tier model is reachable", text)
 
+    def test_the_verify_tier_resolves_through_the_real_probe(self):
+        # No mock of verify_spec: the models.tsv `verify agent` rows and models.sh decide.
+        home = tempfile.mkdtemp()
+        env = {"PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_USE_API_KEY": "1",
+               "ANTHROPIC_API_KEY": "sk-test"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            spec, model, note = rl.verify_spec()
+        self.assertEqual(spec, "anthropic:claude-fable-5-2")
+        self.assertEqual(model, "claude-fable-5-2")
+        self.assertIsNone(note)
+
+    def test_the_verify_tier_with_no_backend_says_so(self):
+        home = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"], "HOME": home}, clear=True):
+            spec, model, note = rl.verify_spec()
+        self.assertIsNone(spec)
+        self.assertEqual(note, "no verify-tier model is reachable")
+
     def test_an_empty_batch_still_writes_the_daily_file(self):
         out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
         self.assertEqual((out["events"], out["applied"], out["rejected"]), (0, 0, 0))

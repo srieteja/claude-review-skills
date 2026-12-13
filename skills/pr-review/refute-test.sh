@@ -499,5 +499,16 @@ check "R2:   the placeholder is gone" bash -c '! grep -q "__LENS__" "$0"' "$W/re
 check "R2:   everything else (the burden text included) is unchanged" bash -c \
   'sed "/^## Evidence classes\$/,/^\$/d" "$0" | cmp -s - "$1"' "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"
 
+echo "refute --style: a name, resolved only inside styles/"
+for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw /tmp/refute-style-pwn')"; do
+  run --style "$bad"
+  check "S1: --style '$(printf '%s' "$bad" | tr '\n' '~')' is refused" [ "$RC" = 1 ]
+  check "S1:   with the name rule in the message" grep -q 'invalid style name' "$SB/out"
+done
+check "S1: nothing was written by the injected sed command" [ ! -e /tmp/refute-style-pwn ]
+run --style gkc
+check "S2: a real style still runs" [ "$RC" = 0 ]
+check "S2:   and its checklist is in the prompt" grep -q 'No second public path' "$W/refute.prompt"
+
 [ "$fail" = 0 ] && echo "all passed" || { echo FAILURES; cat "$SB/out"; }
 exit "$fail"

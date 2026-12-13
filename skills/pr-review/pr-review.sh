@@ -156,12 +156,14 @@ if [ -n "$PERSONA_FILE" ]; then
   PERSONA_TEXT="$("$HERE/persona" --file "$PERSONA_FILE")" || exit 1
   PERSONA_ID="$(cat "$HERE/lens/finder.txt"; printf '%s\n' "$PERSONA_TEXT")"
   PERSONA_ID="$(printf '%s' "$PERSONA_ID" | cksum | awk '{print $1}')"
-  NO_FIX=1
 fi
 REF="$PR"; parse_pr_ref "$REF" || die "PR must be N, owner/repo#N or a PR URL, got: $REF"
 
 # A --style worth its name before anything is spent. Unknown is refused with the list of what
 # styles/ holds, so a typo does not turn into a review that silently missed its checks.
+if [ -n "$STYLE" ]; then
+  valid_name "$STYLE" || die "invalid style name: --style takes a name matching [a-z0-9][a-z0-9_-]*, resolved inside styles/"
+fi
 if [ -n "$STYLE" ] && [ ! -r "$HERE/styles/$STYLE.md" ]; then
   avail=""
   if [ -d "$HERE/styles" ]; then
@@ -316,6 +318,9 @@ if [ -n "$PERSONA_TEXT" ]; then
   { cat "$HERE/lens/finder.txt"; echo; } > "$WORK/persona.lens"
   { printf '%s\n' "$PERSONA_TEXT"; echo; } > "$WORK/persona.block"
 fi
+# The style's checklist is read from a copy in the work dir, so no part of the --style value
+# is ever part of a sed script.
+[ -z "$STYLE" ] || cp "$HERE/styles/$STYLE.md" "$WORK/style.block"
 TAB="$(printf '\t')"
 
 cleanup() {
@@ -598,7 +603,7 @@ review_slice() {
   # A named style's checklist is inserted at __STYLE__; the marker is dropped either way, so
   # an omitted --style leaves the assembled prompt byte-identical.
   style_sed=(-e "/__STYLE__/d")
-  [ -z "$STYLE" ] || style_sed=(-e "/__STYLE__/r $HERE/styles/$STYLE.md" -e "/__STYLE__/d")
+  [ -z "$STYLE" ] || style_sed=(-e "/__STYLE__/r $WORK/style.block" -e "/__STYLE__/d")
   # The lens goes in with the scope and the persona block last, after every __X__ is resolved,
   # so the profile's own text is never rewritten. Without a persona both lines are dropped.
   if [ -n "$PERSONA_TEXT" ]; then lens_f="$WORK/persona.lens"; block_f="$WORK/persona.block"

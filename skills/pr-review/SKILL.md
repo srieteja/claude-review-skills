@@ -124,7 +124,7 @@ file. `PR_REVIEW_DIR` moves the store. Read the report before saying anything ab
 
 `--style <name>` (or `PR_REVIEW_STYLE`) names a checklist in `styles/<name>.md`, inlined into
 every finder and refuter prompt. The first style is `gkc`: the checks distilled from gkc's
-reviews in `styles/gkc.md`. The name is validated before anything is spent — an unknown style
+reviews in `styles/gkc.md`. The name must match `[a-z0-9][a-z0-9_-]*` and is resolved only inside `styles/`. It is validated before anything is spent — an invalid or unknown style
 exits 1 and lists the styles that exist — and an omitted `--style` leaves the assembled prompts
 byte-identical. A styled run caches apart from an unstyled one.
 
