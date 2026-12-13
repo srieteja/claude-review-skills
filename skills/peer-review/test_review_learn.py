@@ -605,6 +605,39 @@ class TestDaily(Profile):
         self.assertIsNone(spec)
         self.assertEqual(note, "no verify-tier model is reachable")
 
+    def test_the_verify_tier_names_the_substitution_when_fable_is_unreachable(self):
+        home = tempfile.mkdtemp()
+        bindir = tempfile.mkdtemp()
+        stub = os.path.join(bindir, "claude")
+        with open(stub, "w") as fh:
+            fh.write("#!/bin/sh\necho '{\"loggedIn\": false}'\n")
+        os.chmod(stub, 0o755)
+        agy = os.path.join(bindir, "agy")
+        with open(agy, "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(agy, 0o755)
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home}
+        fake = mock.Mock(returncode=0, stdout="ollama:glm-5.3-flash")
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(rl.subprocess, "run", return_value=fake):
+            spec, model, note = rl.verify_spec()
+        self.assertEqual((spec, model), ("ollama:glm-5.3-flash", "glm-5.3-flash"))
+        self.assertIn("fable unreachable", note)
+
+    def test_an_ollama_spec_routes_through_the_direct_client(self):
+        with mock.patch.object(rl, "ollama_call", return_value="ok") as oc:
+            self.assertEqual(rl.verify_llm("ollama:glm-5.3-flash", "glm-5.3-flash")("P"), "ok")
+        oc.assert_called_once_with("P", "glm-5.3-flash")
+
+    def test_ollama_call_returns_the_result_and_reports_failures(self):
+        good = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "result": "hi"}), stderr="")
+        with mock.patch.object(rl.subprocess, "run", return_value=good):
+            self.assertEqual(rl.ollama_call("p", "m"), "hi")
+        bad = mock.Mock(returncode=2, stdout="", stderr="boom")
+        with mock.patch.object(rl.subprocess, "run", return_value=bad):
+            with self.assertRaises(RuntimeError):
+                rl.ollama_call("p", "m")
+
     def test_an_empty_batch_still_writes_the_daily_file(self):
         out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
         self.assertEqual((out["events"], out["applied"], out["rejected"]), (0, 0, 0))
