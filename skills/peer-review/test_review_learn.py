@@ -593,7 +593,14 @@ class TestDaily(Profile):
 
     def test_the_verify_tier_with_no_backend_says_so(self):
         home = tempfile.mkdtemp()
-        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"], "HOME": home}, clear=True):
+        bindir = tempfile.mkdtemp()
+        for name, body in (("claude", "echo '{\"loggedIn\": false}'"), ("agy", "exit 1")):
+            stub = os.path.join(bindir, name)
+            with open(stub, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(stub, 0o755)
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home}
+        with mock.patch.dict(os.environ, env, clear=True):
             spec, model, note = rl.verify_spec()
         self.assertIsNone(spec)
         self.assertEqual(note, "no verify-tier model is reachable")
