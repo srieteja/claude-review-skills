@@ -20,7 +20,7 @@ cat > "$CFG" <<'E'
 PR_REVIEW_FIX_AUTHORS=alice,bob
 
 export PR_REVIEW_JOBS=7
-PR_REVIEW_FINDERS="anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high"
+PR_REVIEW_FINDERS="anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high"
 PEER_REVIEW_INTENSE='0'
 PR_REVIEW_DIR=~/rv
 PR_REVIEW_INTENSE_DIR="~/rv i"
@@ -33,7 +33,7 @@ chmod 600 "$CFG"
 check "a key from the file is set" is 'load_config; echo "$PR_REVIEW_JOBS"' 7
 check "export prefix is accepted" is 'load_config; bash -c "echo \$PR_REVIEW_JOBS"' 7
 check "double quotes are stripped" is 'load_config; echo "$PR_REVIEW_FINDERS"' \
-  "anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high"
+  "anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high"
 check "a leading ~/ is the home directory" is 'load_config; echo "$PR_REVIEW_DIR|$PR_REVIEW_INTENSE_DIR"' "$SB/home/rv|$SB/home/rv i"
 check "single quotes are stripped" is 'load_config; echo "$PEER_REVIEW_INTENSE"' 0
 check "a key outside the toolkit's prefixes is ignored" is 'load_config; echo "$PATH" | grep -c nowhere || true' 0

@@ -58,7 +58,7 @@ checked"** and bucketed with disputed, never with confirmed. A missing check is 
 flowchart LR
   D[pr.diff + tree @ head SHA] --> S{feature slices + _cross}
   S --> A["anthropic finder<br/>opus-5-5 @medium"]
-  S --> G["agy finder<br/>gemini-4-neon-high"]
+  S --> G["agy finder<br/>gemini-4-hydrogen-high"]
   A --> FF[feature findings]
   G --> FF
   FF --> T{"test slices t01 …<br/>+ feature findings + brief"}
@@ -126,7 +126,7 @@ what it gates. Under `evidence`, TRUE_CLAIM may come back UNVERIFIABLE, and both
 
 | run (2026-09-29) | TRUE_CLAIM | FAKE_FILE | FAKE_MECH |
 |---|---|---|---|
-| `agy:gemini-3.8-flash-high`, strict | CONFIRMED | REFUTED | REFUTED |
+| `agy:gemini-4-hydrogen-high`, strict | CONFIRMED | REFUTED | REFUTED |
 | `ollama:glm-5.3-flash`, evidence, run 1 | CONFIRMED | REFUTED | REFUTED |
 | same, run 2 | UNVERIFIABLE | REFUTED | REFUTED |
 | same, run 3 | CONFIRMED | REFUTED | REFUTED |
@@ -154,7 +154,7 @@ The ollama refuter did read the pinned tree. TRUE_CLAIM is false in the live tre
 - Targets bash 3.2 (macOS system bash): no `mapfile`, no `wait -n`, no associative arrays.
 - Posting is never automatic. The report file is always written first.
 
-- `agy --json-schema` takes a path. `claude --json-schema` takes inline JSON. `gemini-3.8-flash-high` takes no `--effort`.
+- `agy --json-schema` takes a path. `claude --json-schema` takes inline JSON. `gemini-4-hydrogen-high` takes no `--effort`.
 
 ## Which models run
 
