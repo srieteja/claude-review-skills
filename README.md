@@ -73,8 +73,8 @@ $ review-skills models          # claude only
   intense  anthropic:claude-opus-5-5@medium -> refuted by anthropic:claude-sonnet-5-5  (same family as a finder: weaker refutation)
 
 $ review-skills models          # claude, agy and ollama
-  regular  anthropic:claude-opus-5-5@medium -> refuted by agy:gemini-3.8-flash-high
-  intense  anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high -> refuted by ollama:glm-5.3-flash
+  regular  anthropic:claude-opus-5-5@medium -> refuted by agy:gemini-4-hydrogen-high
+  intense  anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high -> refuted by ollama:glm-5.3-flash
 ```
 
 ## Run from a checkout

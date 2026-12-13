@@ -249,7 +249,7 @@ done
 # What lib/models.sh probes: the models agy serves, or nothing when STUB_AGY_DOWN is set.
 if [ "${1:-}" = models ]; then
   [ -z "${STUB_AGY_DOWN:-}" ] || { echo "not signed in" >&2; exit 1; }
-  printf 'gemini-4-neon-high\tGemini 4 Neon (high)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (high)\ngemini-3.8-flash-high\tGemini 3.8 Flash (high)\n'; exit 0
+  printf 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (high)\n'; exit 0
 fi
 case "$schema" in
   *findings.schema.json)
@@ -828,7 +828,7 @@ echo "refuter chain — the default is the reachable rows of the preset, in tabl
 # construction, not resolution; lib/models-test.sh resolves the repo tsv's own rows.
 cat > "$SANDBOX/chain.tsv" <<'TSV'
 regular	finder	anthropic:claude-opus-5-5@medium
-regular	finder	agy:gemini-4-neon-high
+regular	finder	agy:gemini-4-hydrogen-high
 regular	finder	ollama:glm-5.3-flash
 regular	refuter	agy:gemini-4-hydrogen-high
 regular	refuter	ollama:glm-5.3-flash
@@ -1117,7 +1117,7 @@ check "the refuter prompt drops the strict rule" never prompt 'Inability to conf
 check "every claim got a verdict" jq -e 'all(.[]; .v.verdict != "ERROR")' "$IMERGED"
 check "UNVERIFIABLE findings survive into the report" grep -q 'UNVERIFIABLE' "$IREPORT"
 check "the report names the opus finder" grep -q 'claude-opus-5-5/medium' "$IREPORT"
-check "the report names the gemini finder" grep -q 'gemini-4-neon-high' "$IREPORT"
+check "the report names the gemini finder" grep -q 'gemini-4-hydrogen-high' "$IREPORT"
 check "the report names the refuter" grep -q 'glm-5.3-flash' "$IREPORT"
 check "a regular pin in config.env does not reach intense" absent "$IREPORT" 'regular-pin'
 check "the report states the evidence burden" grep -q 'counter-evidence' "$IREPORT"
@@ -1247,7 +1247,7 @@ all_refuter_prompts() { # all_refuter_prompts <text> -- every refuter prompt log
   done; return 0; }
 # Pinned models: these cases are about the style plumbing, not about which row resolves (models
 # order is lib/models-test.sh's business), so both transports the stubs answer for are named.
-STYLE_FINDERS=(PR_REVIEW_FINDERS="anthropic:claude-opus-5-5@medium" PR_REVIEW_REFUTER="agy:gemini-3.8-flash-high")
+STYLE_FINDERS=(PR_REVIEW_FINDERS="anthropic:claude-opus-5-5@medium" PR_REVIEW_REFUTER="agy:gemini-4-hydrogen-high")
 style_run() { # style_run <dir-suffix> [env assignments...] -- <cmd>...; sets rc, style_wd
   d="$1"; shift; rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"; rc=0
   env PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "${STYLE_FINDERS[@]}" PR_REVIEW_DIR="$SANDBOX/style-$d" \
@@ -1287,7 +1287,7 @@ check "a styled rerun resumes from cache under the same style" grep -q 'cached' 
 # finder prompt (all transports, c/t/_cross slices) and refuter prompt of a no-persona run, with
 # the work dir normalised, and the slice cache's directory names, must not move.
 echo "D1 -- a run without --persona is byte-identical to before"
-MULTI="anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high ollama:glm-5.3"
+MULTI="anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high ollama:glm-5.3"
 # prun <name> <pr-review args...>: a stubbed run into $SANDBOX/l-<name> (stub logs), its output in
 # l-<name>.out, its exit status in $prc. FIND (finders), PD (store), PTMP (TMPDIR, so the slice
 # cache) and PENV (extra VAR=value words) steer it. Fake tokens, never real ones.
@@ -1329,7 +1329,7 @@ check "D1: the three-finder run succeeded" test "$prc" = 0
 golden_check multi "$LD" "$SANDBOX/gt2"
 mkdir -p "$SANDBOX/gt3"
 PTMP="$SANDBOX/gt3" REF=anthropic:claude-refuter-x PENV="PR_REVIEW_BURDEN=evidence PR_REVIEW_CROSS=1" \
-  FIND="anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high" prun g3 --no-brief
+  FIND="anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high" prun g3 --no-brief
 check "D1: the evidence-burden run succeeded" test "$prc" = 0
 golden_check intense "$LD" "$SANDBOX/gt3"
 

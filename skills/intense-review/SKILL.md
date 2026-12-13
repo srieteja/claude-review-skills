@@ -13,7 +13,7 @@ covered here.
 
 | | intense | default `/pr-review` |
 |---|---|---|
-| finders (stage 1) | `claude-opus-5-5` **@medium** and `gemini-4-neon-high` (via agy), run in parallel | `claude-opus-5-5` @medium |
+| finders (stage 1) | `claude-opus-5-5` **@medium** and `gemini-4-hydrogen-high` (via agy), run in parallel | `claude-opus-5-5` @medium |
 | refuter (stage 2) | `glm-5.3-flash` via ollama.com | `gemini-4-hydrogen-high` via agy |
 | burden | **evidence**: REFUTED needs quoted counter-evidence; an unresolved claim stays in as UNVERIFIABLE | **strict**: an unconfirmed claim counts as refuted |
 | dollar cap | **none** | $8.00 per slice |
@@ -62,7 +62,7 @@ The two stores are separate, so an intense run never overwrites a default review
 
 | env | default |
 |---|---|
-| `PR_REVIEW_INTENSE_FINDERS` | the best reachable per transport, at most two, from `lib/models.tsv` — `anthropic:claude-opus-5-5@medium agy:gemini-4-neon-high` with every backend reachable |
+| `PR_REVIEW_INTENSE_FINDERS` | the best reachable per transport, at most two, from `lib/models.tsv` — `anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high` with every backend reachable |
 | `PR_REVIEW_INTENSE_REFUTER` | the best reachable of a family no finder is from — `ollama:glm-5.3-flash` with every backend reachable |
 | `PR_REVIEW_INTENSE_DIR` | `~/.reviews/_intense` |
 | `PR_REVIEW_S1_TIMEOUT` | `60m` |

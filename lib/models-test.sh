@@ -23,7 +23,7 @@ echo "$*" >> "$STUB_LOG/agy"
 [ "$1" = models ] || exit 64
 [ "${STUB_AGY:-}" = in ] || { echo "not signed in" >&2; exit 1; }
 printf 'Fetching models...\n'
-printf 'gemini-3.8-flash-high\tGemini 3.8 Flash (high)\ngemini-3.8-pro\tGemini 3.8 Pro\n'
+printf 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (high)\ngemini-3.8-pro\tGemini 3.8 Pro\n'
 STUB
 # ollama.com lists its models to anyone; only a call with the key proves the key.
 cat > "$SB/bin/curl" <<'STUB'
@@ -61,8 +61,8 @@ NOAGY="$SB/noagy:/usr/bin:/bin"
 fresh() { rm -rf "$CACHE" "$SB/log"; mkdir -p "$SB/log"; }
 calls() { if [ -f "$SB/log/$1" ]; then wc -l < "$SB/log/$1" | tr -d ' '; else echo 0; fi; }
 ALL=(STUB_CLAUDE=in STUB_AGY=in OLLAMA_API_KEY=k-oll)
-REG_DEFAULT="anthropic:claude-opus-5-5@medium | agy:gemini-3.8-flash-high | 0 | 1"
-INT_DEFAULT="anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high | ollama:glm-5.3-flash | 0 | 1"
+REG_DEFAULT="anthropic:claude-opus-5-5@medium | agy:gemini-4-hydrogen-high | 0 | 1"
+INT_DEFAULT="anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high | ollama:glm-5.3-flash | 0 | 1"
 
 echo "manual"
 fresh
@@ -87,7 +87,7 @@ check "claude only: an opus refuter, flagged same-family" \
   is "anthropic:claude-opus-5-5@medium | anthropic:claude-opus-5-5 | 1 | 1" regular STUB_CLAUDE=in
 fresh
 check "agy only: gemini finds, gemini refutes, flagged" \
-  is "agy:gemini-3.8-flash-high | agy:gemini-3.8-flash-high | 1 | 0" regular STUB_AGY=in
+  is "agy:gemini-4-hydrogen-high | agy:gemini-4-hydrogen-high | 1 | 0" regular STUB_AGY=in
 fresh
 check "ollama only: glm finds, glm-flash refutes, flagged" \
   is "ollama:glm-5.3 | ollama:glm-5.3-flash | 1 | 0" regular OLLAMA_API_KEY=k-oll
@@ -96,14 +96,14 @@ check "claude + ollama, intense: one finder, glm refutes" \
   is "anthropic:claude-opus-5-5@medium | ollama:glm-5.3-flash | 0 | 1" intense STUB_CLAUDE=in OLLAMA_API_KEY=k-oll
 fresh
 check "claude + agy, intense: gemini refutes rather than finds -- no third family to refute two" \
-  is "anthropic:claude-opus-5-5@medium | agy:gemini-3.8-flash-high | 0 | 1" intense STUB_CLAUDE=in STUB_AGY=in
+  is "anthropic:claude-opus-5-5@medium | agy:gemini-4-hydrogen-high | 0 | 1" intense STUB_CLAUDE=in STUB_AGY=in
 fresh
 check "a model ollama does not list is skipped" \
-  is "anthropic:claude-opus-5-5@medium | agy:gemini-3.8-flash-high | 0 | 1" \
+  is "anthropic:claude-opus-5-5@medium | agy:gemini-4-hydrogen-high | 0 | 1" \
   intense "${ALL[@]}" STUB_OLLAMA_IDS="glm-5.3 kimi-k3"
 fresh
 check "a key ollama refuses counts as no ollama" \
-  is "anthropic:claude-opus-5-5@medium | agy:gemini-3.8-flash-high | 0 | 1" regular STUB_CLAUDE=in STUB_AGY=in OLLAMA_API_KEY=bad STUB_OLLAMA_CODE=401
+  is "anthropic:claude-opus-5-5@medium | agy:gemini-4-hydrogen-high | 0 | 1" regular STUB_CLAUDE=in STUB_AGY=in OLLAMA_API_KEY=bad STUB_OLLAMA_CODE=401
 check "  and is not cached" test ! -e "$CACHE/ollama.models"
 fresh
 check "ollama silent once, then answering: glm still refutes" \
@@ -159,7 +159,7 @@ check "the cache defaults under XDG_CACHE_HOME" \
 echo "pins"
 fresh
 check "PR_REVIEW_FINDERS pins regular's finders" \
-  is "ollama:kimi-k3 | agy:gemini-3.8-flash-high | 0 | 1" regular "${ALL[@]}" PR_REVIEW_FINDERS=ollama:kimi-k3
+  is "ollama:kimi-k3 | agy:gemini-4-hydrogen-high | 0 | 1" regular "${ALL[@]}" PR_REVIEW_FINDERS=ollama:kimi-k3
 check "PR_REVIEW_REFUTER pins regular's refuter" \
   is "anthropic:claude-opus-5-5@medium | ollama:kimi-k3 | 0 | 1" regular "${ALL[@]}" PR_REVIEW_REFUTER=ollama:kimi-k3
 check "intense ignores the regular pins" \
@@ -167,9 +167,9 @@ check "intense ignores the regular pins" \
 check "PR_REVIEW_INTENSE_FINDERS / _REFUTER pin intense" \
   is "agy:gemini-x | anthropic:claude-y | 0 | 1" intense "${ALL[@]}" PR_REVIEW_INTENSE_FINDERS=agy:gemini-x PR_REVIEW_INTENSE_REFUTER=anthropic:claude-y
 check "the old single-finder knobs still pin" \
-  is "ollama:m@high | agy:gemini-3.8-flash-high | 0 | 1" regular "${ALL[@]}" PR_REVIEW_TRANSPORT=ollama PR_REVIEW_S1_MODEL=m PR_REVIEW_S1_EFFORT=high
+  is "ollama:m@high | agy:gemini-4-hydrogen-high | 0 | 1" regular "${ALL[@]}" PR_REVIEW_TRANSPORT=ollama PR_REVIEW_S1_MODEL=m PR_REVIEW_S1_EFFORT=high
 check "PR_REVIEW_OPUS_MODEL is the old name for S1_MODEL" \
-  is "anthropic:claude-o@medium | agy:gemini-3.8-flash-high | 0 | 1" regular "${ALL[@]}" PR_REVIEW_OPUS_MODEL=claude-o
+  is "anthropic:claude-o@medium | agy:gemini-4-hydrogen-high | 0 | 1" regular "${ALL[@]}" PR_REVIEW_OPUS_MODEL=claude-o
 check "PR_REVIEW_GEMINI_MODEL pins an agy refuter" \
   is "anthropic:claude-opus-5-5@medium | agy:gemini-g | 0 | 1" regular "${ALL[@]}" PR_REVIEW_GEMINI_MODEL=gemini-g
 fresh
@@ -181,7 +181,7 @@ check "a pinned refuter of a finder's family is flagged" \
 echo "families"
 fam() { test "$(env -i PATH="$PATH" HOME=/h bash -c '. "$1"; model_family "$2"' _ "$HERE/common.sh" "$1")" = "$2"; }
 check "claude-* is anthropic" fam anthropic:claude-opus-5-5@medium anthropic
-check "gemini-* is google" fam agy:gemini-3.8-flash-high google
+check "gemini-* is google" fam agy:gemini-4-hydrogen-high google
 check "gemma over ollama is google too" fam ollama:gemma4:27b google
 check "anything else is its name's first word" fam ollama:glm-5.3-flash glm
 check "  with a tag dropped" fam ollama:gpt-oss:120b gpt

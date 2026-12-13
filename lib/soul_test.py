@@ -265,7 +265,7 @@ class SoulTest(unittest.TestCase):
             "Run shellcheck first.",
             "An mcp server answers it.",
             "claude-opus-4-6-thinking judged it.",
-            "gemini-3.8-flash-high judged it.",
+            "gemini-4-hydrogen-high judged it.",
             "glm-x judged it.",
             "deepseek-chat judged it.",
         ):
