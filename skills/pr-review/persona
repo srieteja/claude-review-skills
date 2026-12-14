@@ -17,7 +17,8 @@ esac
 
 name_of() {
   local n; n="$(basename "$1")"; n="${n%.md}"
-  printf '%s' "$n" | grep -qE '^[a-z0-9][a-z0-9._-]{0,40}$' \
+  # A bash match over the whole string: a line-oriented grep passes "good<LF>BAD" on its first line.
+  [[ "$n" =~ ^[a-z0-9][a-z0-9._-]{0,40}$ ]] \
     || refuse "name '$n' must match [a-z0-9][a-z0-9._-]{0,40} (the file's basename minus .md)"
   printf '%s' "$n"
 }
@@ -38,13 +39,20 @@ grep -qiE '<<<PERSONA|>>>END PERSONA' "$F" \
 LC_ALL=C grep -q "[$(printf '\001-\010\013-\037\177')]" "$F" \
   && refuse "$F contains a control character other than tab and newline"
 
-SECTION="$(awk '/^## Reviewer prompt[ \t]*$/ {f=1; next} /^## / && f {exit} f' "$F")"
+# The section runs to the next "## " heading outside a code fence (a ``` or ~~~ line toggles one).
+SECTION="$(awk '
+  /^## Reviewer prompt[ \t]*$/ && !f {f=1; next}
+  f && /^ {0,3}(```|~~~)/ {fence = !fence}
+  f && !fence && /^## / {exit}
+  f' "$F")"
 grep -q '^## Reviewer prompt[[:space:]]*$' "$F" || refuse "$F has no '## Reviewer prompt' section"
 printf '%s' "$SECTION" | grep -q '[^[:space:]]' || refuse "the '## Reviewer prompt' section of $F is empty"
 SLEN="$(printf '%s\n' "$SECTION" | wc -c | tr -d ' ')"
 [ "$SLEN" -le "$MAX_SECTION" ] || refuse "the '## Reviewer prompt' section is $SLEN bytes, which exceeds the $MAX_SECTION-byte limit"
 
-sed "s|<name>|$NAME|" "$HERE/lens/frame.txt"
+# The trailing x keeps the frame's own final newlines through the command substitution.
+FRAME="$(sed "s|<name>|$NAME|" "$HERE/lens/frame.txt" && printf x)" || refuse "cannot read the frame $HERE/lens/frame.txt"
+printf '%s' "${FRAME%x}"
 printf '<<<PERSONA %s\n' "$NAME"
 printf '%s\n' "$SECTION"
 printf '>>>END PERSONA\n'
