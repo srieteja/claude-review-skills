@@ -605,6 +605,27 @@ class TestDaily(Profile):
         self.assertIsNone(spec)
         self.assertEqual(note, "no verify-tier model is reachable")
 
+    def test_the_verify_tier_reaches_the_ollama_row_through_the_real_probe(self):
+        # Nothing mocked: claude signed out, no agy, ollama answering. The probe has to learn
+        # which models ollama serves before the `verify agent` ollama row can be reachable.
+        home = tempfile.mkdtemp()
+        bindir = tempfile.mkdtemp()
+        for name, body in (
+                ("claude", "echo '{\"loggedIn\": false}'"),
+                ("agy", "exit 1"),
+                ("curl", 'case "$*" in *http_code*) printf 200 ;; '
+                         '*) echo \'{"data":[{"id":"glm-5.3-flash"}]}\' ;; esac')):
+            stub = os.path.join(bindir, name)
+            with open(stub, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(stub, 0o755)
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home,
+               "OLLAMA_API_KEY": "k-test", "REVIEW_SKILLS_CACHE": os.path.join(home, "cache")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            spec, model, note = rl.verify_spec()
+        self.assertEqual((spec, model), ("ollama:glm-5.3-flash", "glm-5.3-flash"))
+        self.assertIn("fable unreachable", note)
+
     def test_the_verify_tier_names_the_substitution_when_fable_is_unreachable(self):
         home = tempfile.mkdtemp()
         bindir = tempfile.mkdtemp()
@@ -893,6 +914,42 @@ class TestWriteBody(Base):
         out = TEMPLATE + "\nThanks.\n"
         rl.write_body_dir(d, llm=lambda p: out)
         self.assertEqual((d / "decision" / "body.md").read_text(), out)
+
+
+class TestClaudeCredentials(unittest.TestCase):
+    """claude() runs the CLI the way the probe does: config.env loaded, anthropic_env applied."""
+
+    def run_claude(self, config_lines, env_extra=None):
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "claude"
+            stub.write_text('#!/bin/sh\nprintf \'{"type":"result","result":"%s|%s"}\' '
+                            '"${ANTHROPIC_API_KEY:-none}" "${CLAUDE_CONFIG_DIR:-none}"\n')
+            stub.chmod(0o755)
+            cfg = Path(d) / "config.env"
+            cfg.write_text("\n".join(config_lines) + "\n")
+            cfg.chmod(0o600)
+            env = {"PATH": os.environ["PATH"], "HOME": d, "PR_REVIEW_LEARN_CLAUDE": str(stub),
+                   "REVIEW_SKILLS_CONFIG": str(cfg)}
+            env.update(env_extra or {})
+            with mock.patch.dict(os.environ, env, clear=True):
+                return rl.claude("p", "m", "medium", 30), d
+
+    def test_a_key_that_only_config_env_holds_reaches_the_call(self):
+        out, _ = self.run_claude(["ANTHROPIC_USE_API_KEY=1", "ANTHROPIC_API_KEY=sk-from-config"])
+        self.assertEqual(out, "sk-from-config|none")
+
+    def test_the_claude_config_dir_from_config_env_reaches_the_call(self):
+        with tempfile.TemporaryDirectory() as cdir:
+            out, _ = self.run_claude(["REVIEW_CLAUDE_CONFIG_DIR=%s" % cdir])
+        self.assertEqual(out, "none|%s" % cdir)
+
+    def test_an_exported_key_is_stripped_without_the_opt_in(self):
+        out, _ = self.run_claude([], {"ANTHROPIC_API_KEY": "sk-exported"})
+        self.assertEqual(out, "none|none")
+
+    def test_an_opt_in_without_a_key_fails_the_call(self):
+        with self.assertRaises(RuntimeError):
+            self.run_claude(["ANTHROPIC_USE_API_KEY=1"])
 
 
 class TestEffortClamp(unittest.TestCase):

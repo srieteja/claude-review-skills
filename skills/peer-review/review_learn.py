@@ -593,8 +593,13 @@ def claude(prompt, model, effort, timeout):
             "--strict-mcp-config", "--setting-sources", "",
             "--disallowedTools", "Bash", "Read", "Grep", "Glob", "Write", "Edit", "NotebookEdit",
             "Task", "WebSearch", "WebFetch"]
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                       cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL)
+    # Through lib/common.sh like the probe: config.env is loaded and anthropic_env supplies the
+    # credentials and REVIEW_CLAUDE_CONFIG_DIR, so the call reaches the account the probe checked.
+    script = '. "$1"; shift; load_config; anthropic_env "$@"'
+    common = HERE.parent.parent / "lib" / "common.sh"
+    p = subprocess.run(["bash", "-c", script, "_", str(common)] + argv, capture_output=True,
+                       text=True, timeout=timeout, cwd=tempfile.gettempdir(),
+                       stdin=subprocess.DEVNULL)
     if p.returncode != 0:
         raise RuntimeError("claude exited %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
     ev = last_event(json.loads(p.stdout))
@@ -781,8 +786,13 @@ def verify_spec():
         return None, env_model, None
     common = HERE.parent.parent / "lib" / "common.sh"
     script = (
-        '. "$1"; load_config; CLAUDE_OK=0; _MODELS_MANUAL=0; _MODELS_AGY=""; _MODELS_OLLAMA=""; '
+        '. "$1"; load_config; CLAUDE_OK=0; _MODELS_MANUAL=0; '
         'if anthropic_ready; then CLAUDE_OK=1; fi; '
+        # What resolve_models does in auto mode: ask each backend what it serves (cached for a
+        # day), so _spec_reachable can match an agy or ollama row; a backend that does not answer
+        # leaves its list empty.
+        '_MODELS_AGY="$(models_of agy)" || _MODELS_AGY=""; '
+        '_MODELS_OLLAMA="$(models_of ollama)" || _MODELS_OLLAMA=""; '
         'while IFS= read -r s; do [ -z "$s" ] || '
         '{ _spec_reachable "$s" && { printf "%s" "$s"; exit 0; }; }; done < <(_rows verify agent); '
         'exit 1')
