@@ -8,7 +8,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export REVIEW_SKILLS_CONFIG=/nonexistent/review-skills-config
-unset ANTHROPIC_API_KEY GEMINI_API_KEY ANTHROPIC_USE_API_KEY
+unset ANTHROPIC_API_KEY GEMINI_API_KEY ANTHROPIC_USE_API_KEY PR_REVIEW_STYLE
 # OLLAMA_API_KEY is exported beside the stubs that answer for it, further down.
 # Templated on purpose: BSD mktemp -d with no template ignores TMPDIR and lands in the
 # per-user /var/folders dir, which is unwritable under a Seatbelt sandbox.
@@ -1238,19 +1238,19 @@ style_run() { # style_run <dir-suffix> [env assignments...] -- <cmd>...; sets rc
   d="$1"; shift; rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"; rc=0
   env PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" "${STYLE_FINDERS[@]}" PR_REVIEW_DIR="$SANDBOX/style-$d" \
     "$@" > "$SANDBOX/style.log" 2>&1 || rc=$?
-  style_wd="$(ls -td "$SANDBOX"/pr-review-7.* 2>/dev/null | head -1)"
+  style_wd="$(ls -td "$SANDBOX"/pr-review-7.* 2>/dev/null | head -1 || true)"
 }
 style_run bogus "$HERE/pr-review.sh" 7 --no-brief --style bogus
 check "an unknown --style exits 1" test "$rc" = 1
 check "  listing the styles that exist" grep -q 'available styles: gkc' "$SANDBOX/style.log"
 check "  before anything is spent" nolog claude-find
-for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw /tmp/pr-review-style-pwn')"; do
+for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw %s/style-sentinel' "$SANDBOX")"; do
   style_run badname "$HERE/pr-review.sh" 7 --no-brief --style "$bad"
   check "a --style outside the name rule is refused ($(printf '%s' "$bad" | tr '\n' '~'))" test "$rc" = 1
   check "  with the name rule in the message" grep -q 'invalid style name' "$SANDBOX/style.log"
   check "  before anything is spent" nolog claude-find
 done
-check "  and no injected sed command ran" test ! -e /tmp/pr-review-style-pwn
+check "  and the sed command in a name was never run" test ! -e "$SANDBOX/style-sentinel"
 style_run envbad env PR_REVIEW_STYLE='../README' "$HERE/pr-review.sh" 7 --no-brief
 check "PR_REVIEW_STYLE is held to the name rule too" grep -q 'invalid style name' "$SANDBOX/style.log"
 style_run envbogus env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief
@@ -1276,6 +1276,33 @@ check "  and neither does the refuter's" none_have 'No second public path' "$STU
 style_run gkc1 env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --keep
 style_run gkc2 env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --keep
 check "a styled rerun resumes from cache under the same style" grep -q 'cached' "$SANDBOX/style.log"
+
+style_run empty "$HERE/pr-review.sh" 7 --no-brief --style ''
+check "an empty --style is refused" test "$rc" = 1
+check "  saying the value is empty" grep -q 'not empty' "$SANDBOX/style.log"
+style_run emptyenv env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --style ''
+check "an empty --style does not fall back to PR_REVIEW_STYLE" test "$rc" = 1
+style_run emptypersona "$HERE/pr-review.sh" 7 --no-brief --persona ''
+check "an empty --persona is refused" test "$rc" = 1
+check "  saying the value is empty" grep -q 'not empty' "$SANDBOX/style.log"
+style_run blank env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
+check "a styled finder prompt ends the checklist with exactly one blank line before the next section" \
+  awk '/^## Your role$/ {exit !(p1 == "" && p2 != "")} {p2 = p1; p1 = $0}' "$style_wd/chunks/c01.prompt"
+
+# A scratch copy of the engine (without mermaid and fixtures) that these cases may break.
+CPR="$SANDBOX/cpr"; mkdir -p "$CPR/skills"; ln -s "$HERE/../../lib" "$CPR/lib"
+mkdir -p "$CPR/skills/pr-review"
+(cd "$HERE" && tar -c --exclude=./mermaid --exclude=./fixtures .) | tar -x -C "$CPR/skills/pr-review"
+ln -s gkc.md "$CPR/skills/pr-review/styles/linked.md"
+style_run linked "$CPR/skills/pr-review/pr-review.sh" 7 --no-brief --style linked
+check "a style file that is a symlink is refused" test "$rc" = 1
+check "  saying it is not a regular file" grep -q 'regular file' "$SANDBOX/style.log"
+check "  before anything is spent" nolog claude-find
+rm -f "$CPR/skills/pr-review/lens/finder.txt"
+style_run nolens "$CPR/skills/pr-review/pr-review.sh" 7 --no-brief --persona "$HERE/fixtures/persona-ok.md"
+check "a persona run whose lens file cannot be read stops" test "$rc" != 0
+check "  saying which file" grep -q 'finder.txt' "$SANDBOX/style.log"
+check "  before anything is spent" nolog claude-find
 
 # ------------------------------------------------------- D1: the neutral prompts, byte for byte
 # Characterisation, captured at baseline (GOLDEN_CAPTURE=1 rewrites fixtures/golden-*): every

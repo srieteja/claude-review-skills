@@ -60,7 +60,6 @@ your slice section above puts it in scope), or
 speculative "this could be refactored" observations. If you cannot state who is harmed and
 under what conditions, it is not a finding.
 
-
 ## Your role
 
 You are the gate between written code and production. Nothing reviews this diff after you
@@ -176,7 +175,6 @@ Do NOT report: style, naming, formatting, missing comments, test coverage as suc
 your slice section above puts it in scope), or
 speculative "this could be refactored" observations. If you cannot state who is harmed and
 under what conditions, it is not a finding.
-
 
 ## Your role
 
@@ -294,7 +292,6 @@ your slice section above puts it in scope), or
 speculative "this could be refactored" observations. If you cannot state who is harmed and
 under what conditions, it is not a finding.
 
-
 ## Your role
 
 You are the gate between written code and production. Nothing reviews this diff after you
@@ -411,7 +408,6 @@ your slice section above puts it in scope), or
 speculative "this could be refactored" observations. If you cannot state who is harmed and
 under what conditions, it is not a finding.
 
-
 ## Your role
 
 You are the gate between written code and production. Nothing reviews this diff after you
@@ -527,7 +523,6 @@ Do NOT report: style, naming, formatting, missing comments, test coverage as suc
 your slice section above puts it in scope), or
 speculative "this could be refactored" observations. If you cannot state who is harmed and
 under what conditions, it is not a finding.
-
 
 ## Your role
 
@@ -669,7 +664,6 @@ your slice section above puts it in scope), or
 speculative "this could be refactored" observations. If you cannot state who is harmed and
 under what conditions, it is not a finding.
 
-
 ## Your role
 
 You are the gate between written code and production. Nothing reviews this diff after you
@@ -761,7 +755,6 @@ Must / Should / Nit.
 Docs drift, test bite, API surface, topology, scenario, title, scope.
 - **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
 
-
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
 opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
@@ -838,7 +831,6 @@ Must / Should / Nit.
 ## Checks
 Docs drift, test bite, API surface, topology, scenario, title, scope.
 - **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
-
 
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
@@ -917,7 +909,6 @@ Must / Should / Nit.
 Docs drift, test bite, API surface, topology, scenario, title, scope.
 - **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
 
-
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
 opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
@@ -995,7 +986,6 @@ Must / Should / Nit.
 Docs drift, test bite, API surface, topology, scenario, title, scope.
 - **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
 
-
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
 opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there
@@ -1072,7 +1062,6 @@ Must / Should / Nit.
 ## Checks
 Docs drift, test bite, API surface, topology, scenario, title, scope.
 - **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
-
 
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually

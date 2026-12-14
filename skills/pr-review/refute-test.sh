@@ -69,7 +69,7 @@ STUB
 chmod +x "$SB/bin/claude"
 export OLLAMA_API_KEY=stub
 export PATH="$SB/bin:$PATH" REVIEW_SKILLS_CONFIG="$SB/no-config"
-unset PR_REVIEW_REFUTER_FALLBACK STUB_CLAUDE_QUOTA_MODELS STUB_QUOTA_MODELS STUB_FAIL STUB_CLAUDE_STATUS STUB_CLAUDE_RESULT STUB_VERDICT STUB_LENS STUB_EVIDENCE
+unset PR_REVIEW_STYLE PR_REVIEW_REFUTER_FALLBACK STUB_CLAUDE_QUOTA_MODELS STUB_QUOTA_MODELS STUB_FAIL STUB_CLAUDE_STATUS STUB_CLAUDE_RESULT STUB_VERDICT STUB_LENS STUB_EVIDENCE
 
 # A fixture doctrine: every required section, with a distinct marker in each body. The
 # refuter may inject only Evidence standard, Severity and Checks -- the markers make a
@@ -487,6 +487,7 @@ check "  and the schema does not require it"        bash -c '! jq -e ".required 
 
 echo "refute --lens: the engine's evidence classes"
 claims F1 > "$SB/f.json"
+unset PR_REVIEW_STYLE   # the golden is the unstyled prompt, whatever the caller's environment holds
 run
 if [ -n "${GOLDEN_CAPTURE:-}" ]; then cp "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"; ok "R1: captured golden"; fi
 check "R1: without --lens refute.prompt is byte-identical to the golden" \
@@ -500,15 +501,44 @@ check "R2:   everything else (the burden text included) is unchanged" bash -c \
   'sed "/^## Evidence classes\$/,/^\$/d" "$0" | cmp -s - "$1"' "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"
 
 echo "refute --style: a name, resolved only inside styles/"
-for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw /tmp/refute-style-pwn')"; do
+for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw %s/style-sentinel' "$SB")"; do
   run --style "$bad"
   check "S1: --style '$(printf '%s' "$bad" | tr '\n' '~')' is refused" [ "$RC" = 1 ]
   check "S1:   with the name rule in the message" grep -q 'invalid style name' "$SB/out"
 done
-check "S1: nothing was written by the injected sed command" [ ! -e /tmp/refute-style-pwn ]
+check "S1: the sed command in a name was never run" [ ! -e "$SB/style-sentinel" ]
 run --style gkc
 check "S2: a real style still runs" [ "$RC" = 0 ]
 check "S2:   and its checklist is in the prompt" grep -q 'No second public path' "$W/refute.prompt"
+check "S2:   and a blank line separates it from the next paragraph" bash -c 'grep -B1 "^Record the check" "$1" | head -1 | grep -q "^$"' _ "$W/refute.prompt"
+
+# S3: an empty value is no value, and never falls back to the environment's style
+run --style ''
+check "S3: --style '' is refused" [ "$RC" = 1 ]
+check "S3:   saying the value is empty" grep -q 'not empty' "$SB/out"
+PR_REVIEW_STYLE=gkc run --style ''
+check "S3: --style '' does not fall back to PR_REVIEW_STYLE" [ "$RC" = 1 ]
+
+# A scratch copy of the engine (prompts, lenses, styles) that the next cases may break.
+CP="$SB/cp"; mkdir -p "$CP/skills/pr-review"; ln -s "$HERE/../../lib" "$CP/lib"
+for f in refute refute.prompt agy-quota.sh burden lens styles verdict.schema.json; do cp -R "$HERE/$f" "$CP/skills/pr-review/$f"; done
+crun() { # crun args... -- refute from the scratch copy
+  W="$SB/w.$RANDOM"; : > "$SB/calls"; : > "$SB/calls.models"
+  STUB_CALLS="$SB/calls" "$CP/skills/pr-review/refute" --findings "$SB/f.json" --tree "$SB/repo" --root "$SB/repo" \
+    --work "$W" --jobs 1 "$@" > "$SB/out" 2>&1
+  RC=$?; }
+ln -s gkc.md "$CP/skills/pr-review/styles/linked.md"
+crun --style linked
+check "S4: a style file that is a symlink is refused" [ "$RC" = 1 ]
+check "S4:   saying it is not a regular file" grep -q 'regular file' "$SB/out"
+mkdir -p "$CP/skills/pr-review/styles/dir.md"
+crun --style dir
+check "S4: a directory named like a style is refused" [ "$RC" = 1 ]
+rm -f "$CP/skills/pr-review/lens/refuter.txt"
+crun --lens
+check "S5: --lens with an unreadable class file stops the run" [ "$RC" = 1 ]
+check "S5:   saying which file" grep -q 'refuter.txt' "$SB/out"
+check "S5:   and no validator was called" [ ! -s "$SB/calls" ]
 
 [ "$fail" = 0 ] && echo "all passed" || { echo FAILURES; cat "$SB/out"; }
 exit "$fail"

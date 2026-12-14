@@ -31,7 +31,6 @@ DOCTRINE-SEVERITY: Must / Should / Nit.
 DOCTRINE-CHECKS: docs drift, test bite, API, topology, scenario, title, scope.
 - **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
 
-
 Record the check that decided the verdict in `lens`: exactly one of `docs`, `test-bite`,
 `api`, `topology`, `scenario`, `title`, `scope`, `evidence`. Put the source you actually
 opened and quoted in `evidence`, each line prefixed `path:line`; a mutation result goes there

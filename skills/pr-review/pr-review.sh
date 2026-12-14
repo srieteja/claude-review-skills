@@ -134,9 +134,9 @@ while [ $# -gt 0 ]; do
     --sonnet) SONNET=1 ;;
     --no-brief) NO_BRIEF=1 ;;
     --sha) PIN="$2"; shift ;;
-    --style) [ $# -ge 2 ] || die "--style needs a value"; STYLE="$2"; shift ;;
+    --style) [ $# -ge 2 ] && [ -n "$2" ] || die "--style needs a value that is not empty"; STYLE="$2"; shift ;;
     --findings) FINDINGS_IN="$2"; shift ;;
-    --persona) [ $# -ge 2 ] || die "--persona needs a value"; PERSONA_FILE="$2"; shift ;;
+    --persona) [ $# -ge 2 ] && [ -n "$2" ] || die "--persona needs a value that is not empty"; PERSONA_FILE="$2"; shift ;;
     --jobs) require_posint --jobs "${2:-}" || exit 1; JOBS="$2"; shift ;;
     -h|--help) usage ;;
     -*) die "unknown option: $1" ;;
@@ -154,8 +154,9 @@ if [ -n "$PERSONA_FILE" ]; then
   [ -z "$FINDINGS_IN" ] || die "--persona needs stage 1; drop --findings"
   PERSONA_NAME="$("$HERE/persona" --name "$PERSONA_FILE")" || exit 1
   PERSONA_TEXT="$("$HERE/persona" --file "$PERSONA_FILE")" || exit 1
-  PERSONA_ID="$(cat "$HERE/lens/finder.txt"; printf '%s\n' "$PERSONA_TEXT")"
-  PERSONA_ID="$(printf '%s' "$PERSONA_ID" | cksum | awk '{print $1}')"
+  # The trailing x keeps the lens file's final newlines through the substitution.
+  PERSONA_LENS="$(cat "$HERE/lens/finder.txt" && printf x)" || die "cannot read $HERE/lens/finder.txt"
+  PERSONA_ID="$(printf '%s%s' "${PERSONA_LENS%x}" "$PERSONA_TEXT" | cksum | awk '{print $1}')"
 fi
 REF="$PR"; parse_pr_ref "$REF" || die "PR must be N, owner/repo#N or a PR URL, got: $REF"
 
@@ -164,11 +165,15 @@ REF="$PR"; parse_pr_ref "$REF" || die "PR must be N, owner/repo#N or a PR URL, g
 if [ -n "$STYLE" ]; then
   valid_name "$STYLE" || die "invalid style name: --style takes a name matching [a-z0-9][a-z0-9_-]*, resolved inside styles/"
 fi
+# A style is a regular file: a symlink would make the copy read whatever it points at.
+if [ -n "$STYLE" ] && { [ -L "$HERE/styles/$STYLE.md" ] || { [ -e "$HERE/styles/$STYLE.md" ] && [ ! -f "$HERE/styles/$STYLE.md" ]; }; }; then
+  die "style $STYLE is not a regular file in $HERE/styles/ (a symlink or directory is refused)"
+fi
 if [ -n "$STYLE" ] && [ ! -r "$HERE/styles/$STYLE.md" ]; then
   avail=""
   if [ -d "$HERE/styles" ]; then
     for f in "$HERE/styles"/*.md; do
-      [ -f "$f" ] || continue
+      { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
       n="${f##*/}"; n="${n%.md}"
       avail="$avail $n"
     done
@@ -315,12 +320,15 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/pr-review-${PR}.XXXXXX")"
 TREE="$WORK/tree"
 if [ -n "$PERSONA_TEXT" ]; then
   # Blank-line-terminated, so the sed r that inserts them leaves the prompt's spacing intact.
-  { cat "$HERE/lens/finder.txt"; echo; } > "$WORK/persona.lens"
+  { cat "$HERE/lens/finder.txt" && echo; } > "$WORK/persona.lens" || die "cannot read $HERE/lens/finder.txt"
   { printf '%s\n' "$PERSONA_TEXT"; echo; } > "$WORK/persona.block"
 fi
 # The style's checklist is read from a copy in the work dir, so no part of the --style value
 # is ever part of a sed script.
-[ -z "$STYLE" ] || cp "$HERE/styles/$STYLE.md" "$WORK/style.block"
+# Blank-line-terminated like the persona block: the checklist sits between two paragraphs, and
+# an omitted style leaves no blank line behind.
+[ -z "$STYLE" ] || { cat "$HERE/styles/$STYLE.md" && echo; } > "$WORK/style.block" \
+  || die "cannot read $HERE/styles/$STYLE.md"
 TAB="$(printf '\t')"
 
 cleanup() {
@@ -577,10 +585,11 @@ review_slice() {
   # A style's checklist belongs to that key: a run with a different --style must not hit
   # slices cached without it (or with another style), so the file is in the pid when named.
   # The lens and persona placeholder lines are filtered out, so a run without a persona keeps
-  # the id it had before they existed; a persona run keys on its own id.
-  pid="$({ grep -v '^__LENS__$\|^__PERSONA__$\|^__STYLE__$' "$HERE/review.prompt"; cat "$HERE/scope/$scope.txt" \
+  # the id it had before they existed; a persona run keys on its own id. One -e per marker: a
+  # `\|` alternation after `$` is not an anchor to BSD grep, which left two markers in the key.
+  pid="$({ grep -v -e '^__LENS__$' -e '^__PERSONA__$' -e '^__STYLE__$' "$HERE/review.prompt"; cat "$HERE/scope/$scope.txt" \
              "$HERE/emit/$F_EMIT.head.txt" "$HERE/emit/$F_EMIT.tail.txt" ${F_SCHEMA:+"$F_SCHEMA"} \
-             ${STYLE:+"$HERE/styles/$STYLE.md"}; } \
+             ${STYLE:+"$WORK/style.block"}; } \
            | cksum | awk '{print $1}')"
   [ -z "$PERSONA_ID" ] || pid="$pid-p$PERSONA_ID"
   cache="$CACHE_ROOT/${SHA}-${pid}-${F_CACHE_TAG}"

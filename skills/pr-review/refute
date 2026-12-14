@@ -103,7 +103,7 @@ while [ $# -gt 0 ]; do
     --cross) CROSS=1 ;;
     --burden) need_value "$@"; BURDEN="$2"; shift ;;
     --doctrine) need_value "$@"; DOCTRINE_ARG="$2"; shift ;;
-    --style) need_value "$@"; STYLE="$2"; shift ;;
+    --style) need_value "$@"; [ -n "$2" ] || die "--style needs a value that is not empty"; STYLE="$2"; shift ;;
     --lens) LENS=1 ;;
     --timeout) need_value "$@"; require_duration --timeout "${2:-}" || exit 1; TIMEOUT="$2"; shift ;;
     -h|--help) usage ;;
@@ -214,9 +214,14 @@ B="$HERE/burden/$BURDEN"
 STYLE_TEXT_ARG=()
 if [ -n "$STYLE" ]; then
   valid_name "$STYLE" || die "invalid style name: --style takes a name matching [a-z0-9][a-z0-9_-]*, resolved inside styles/"
+  # A style is a regular file: a symlink would make the copy below read whatever it points at.
+  ! { [ -L "$HERE/styles/$STYLE.md" ] || { [ -e "$HERE/styles/$STYLE.md" ] && [ ! -f "$HERE/styles/$STYLE.md" ]; }; } \
+    || die "style $STYLE is not a regular file in $HERE/styles/ (a symlink or directory is refused)"
   [ -r "$HERE/styles/$STYLE.md" ] || die "no readable style at $HERE/styles/$STYLE.md -- --style is a name in $HERE/styles/"
   # Read from a copy in the work dir: no part of the --style value is ever part of a sed script.
-  cp "$HERE/styles/$STYLE.md" "$WORK/style.block"
+  # Blank-line-terminated: the marker's line is the only separator the prompt keeps, so an omitted
+  # style leaves the prompt byte-identical and a named one ends on a blank line.
+  { cat "$HERE/styles/$STYLE.md" && echo; } > "$WORK/style.block" || die "cannot read $HERE/styles/$STYLE.md"
   STYLE_TEXT_ARG=(-e "/__STYLE__/r $WORK/style.block")
 fi
 sed -e "/__INTRO__/r $B/intro.txt" -e "/__INTRO__/d" \
@@ -227,7 +232,7 @@ sed -e "/__INTRO__/r $B/intro.txt" -e "/__INTRO__/d" \
 # --lens: the engine's evidence classes (never the persona's text) go on the __LENS__ line; without
 # it the line is deleted, so the prompt is byte-identical to one that never had the line.
 if [ "$LENS" = 1 ]; then
-  { cat "$HERE/lens/refuter.txt"; echo; } > "$WORK/lens.txt"
+  { cat "$HERE/lens/refuter.txt" && echo; } > "$WORK/lens.txt" || die "cannot read $HERE/lens/refuter.txt"
   sed -i.bak -e "/__LENS__/r $WORK/lens.txt" -e "/__LENS__/d" "$WORK/refute.prompt"
 else
   sed -i.bak -e "/__LENS__/d" "$WORK/refute.prompt"
