@@ -196,9 +196,9 @@ setup; unset OLLAMA_API_KEY PEER_REVIEW_ENGINE; export PR_REVIEW_PRESET=intense;
 check "the regular engine never inherits a preset" logged pr-review.sh "PRESET="
 check "  of any kind"                              not logged pr-review.sh "PRESET=intense"
 check "  never runs intense"                       [ "$(calls intense-review.sh)" = 0 ]
-setup; unset OLLAMA_API_KEY PEER_REVIEW_ENGINE; run 7 --no-cache --style gkc
-check "--style passes through to the regular engine" logged pr-review.sh "7 --no-cache --style gkc"
-setup; run 7 --ship --style gkc
+setup; unset OLLAMA_API_KEY PEER_REVIEW_ENGINE; run 7 --no-cache --style architect
+check "--style passes through to the regular engine" logged pr-review.sh "7 --no-cache --style architect"
+setup; run 7 --ship --style architect
 check "a decision step --ship takes no --style"    rc_is 1
 check "  and reviews nothing"                      [ "$(calls pr-review.sh)" = 0 ]
 setup; export STUB_CURL_RC=28 STUB_CURL_CODE=000; run 7

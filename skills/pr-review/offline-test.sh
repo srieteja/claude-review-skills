@@ -1242,9 +1242,9 @@ style_run() { # style_run <dir-suffix> [env assignments...] -- <cmd>...; sets rc
 }
 style_run bogus "$HERE/pr-review.sh" 7 --no-brief --style bogus
 check "an unknown --style exits 1" test "$rc" = 1
-check "  listing the styles that exist" grep -q 'available styles: gkc' "$SANDBOX/style.log"
+check "  listing the styles that exist" grep -q 'available styles: architect' "$SANDBOX/style.log"
 check "  before anything is spent" nolog claude-find
-for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw %s/style-sentinel' "$SANDBOX")"; do
+for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'architect\n1d')" "$(printf 'architect\nw %s/style-sentinel' "$SANDBOX")"; do
   style_run badname "$HERE/pr-review.sh" 7 --no-brief --style "$bad"
   check "a --style outside the name rule is refused ($(printf '%s' "$bad" | tr '\n' '~'))" test "$rc" = 1
   check "  with the name rule in the message" grep -q 'invalid style name' "$SANDBOX/style.log"
@@ -1257,35 +1257,35 @@ style_run envbogus env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief
 check "PR_REVIEW_STYLE alone is validated too" grep -q 'unknown style: nosuch' "$SANDBOX/style.log"
 check "  and before anything is spent" nolog claude-find
 
-style_run gkc env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
+style_run architect env PR_REVIEW_STYLE=architect "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
 check "the env default alone selects the style (runs clean)" test "$rc" = 0
-check "the finder prompt carries the gkc checklist" grep -qF 'No second public path' "$style_wd"/chunks/*.prompt
+check "the finder prompt carries the architect checklist" grep -qF 'No second public path' "$style_wd"/chunks/*.prompt
 check "  with the header saying it adds to the rulebook" grep -qF 'in addition to whatever rulebook' "$style_wd"/chunks/c01.prompt
 check "  and no marker survives in the finder prompt" none_have '__STYLE__' "$style_wd"/chunks/c01.prompt
 check "the refuter prompt carries the checklist too, without the marker" all_refuter_prompts 'No second public path'
 
-style_run flagwins env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep --style gkc
+style_run flagwins env PR_REVIEW_STYLE=nosuch "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep --style architect
 check "the --style flag beats a bogus PR_REVIEW_STYLE" test "$rc" = 0
-check "  and the run is still a gkc one" grep -qF 'No second public path' "$style_wd"/chunks/c01.prompt
+check "  and the run is still a architect one" grep -qF 'No second public path' "$style_wd"/chunks/c01.prompt
 
 style_run plain "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
 check "an omitted --style still runs" test "$rc" = 0
 check "  and the finder prompt has no checklist" none_have 'No second public path' "$style_wd"/chunks/c01.prompt
 check "  and neither does the refuter's" none_have 'No second public path' "$STUB_LOG"/prompt.*
 
-style_run gkc1 env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --keep
-style_run gkc2 env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --keep
+style_run architect1 env PR_REVIEW_STYLE=architect "$HERE/pr-review.sh" 7 --no-brief --keep
+style_run architect2 env PR_REVIEW_STYLE=architect "$HERE/pr-review.sh" 7 --no-brief --keep
 check "a styled rerun resumes from cache under the same style" grep -q 'cached' "$SANDBOX/style.log"
 
 style_run empty "$HERE/pr-review.sh" 7 --no-brief --style ''
 check "an empty --style is refused" test "$rc" = 1
 check "  saying the value is empty" grep -q 'not empty' "$SANDBOX/style.log"
-style_run emptyenv env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --style ''
+style_run emptyenv env PR_REVIEW_STYLE=architect "$HERE/pr-review.sh" 7 --no-brief --style ''
 check "an empty --style does not fall back to PR_REVIEW_STYLE" test "$rc" = 1
 style_run emptypersona "$HERE/pr-review.sh" 7 --no-brief --persona ''
 check "an empty --persona is refused" test "$rc" = 1
 check "  saying the value is empty" grep -q 'not empty' "$SANDBOX/style.log"
-style_run blank env PR_REVIEW_STYLE=gkc "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
+style_run blank env PR_REVIEW_STYLE=architect "$HERE/pr-review.sh" 7 --no-brief --no-cache --keep
 check "a styled finder prompt ends the checklist with exactly one blank line before the next section" \
   awk '/^## Your role$/ {exit !(p1 == "" && p2 != "")} {p2 = p1; p1 = $0}' "$style_wd/chunks/c01.prompt"
 
@@ -1293,7 +1293,7 @@ check "a styled finder prompt ends the checklist with exactly one blank line bef
 CPR="$SANDBOX/cpr"; mkdir -p "$CPR/skills"; ln -s "$HERE/../../lib" "$CPR/lib"
 mkdir -p "$CPR/skills/pr-review"
 (cd "$HERE" && tar -c --exclude=./mermaid --exclude=./fixtures .) | tar -x -C "$CPR/skills/pr-review"
-ln -s gkc.md "$CPR/skills/pr-review/styles/linked.md"
+ln -s architect.md "$CPR/skills/pr-review/styles/linked.md"
 style_run linked "$CPR/skills/pr-review/pr-review.sh" 7 --no-brief --style linked
 check "a style file that is a symlink is refused" test "$rc" = 1
 check "  saying it is not a regular file" grep -q 'regular file' "$SANDBOX/style.log"

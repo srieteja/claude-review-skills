@@ -1,6 +1,6 @@
-# gkc style — house review checks
+# architect style — the maintainers' review checklist
 
-House review checks, distilled from gkc's reviews of #2537, #2602 and #2603 (November 2026).
+The checks the maintainers apply in review, taken from reviews of #2537, #2602 and #2603 (November 2026).
 They apply in addition to whatever rulebook the caller gave you: check every offered option or
 changed surface against them, and report a failed check like any other finding, naming the
 check it broke.

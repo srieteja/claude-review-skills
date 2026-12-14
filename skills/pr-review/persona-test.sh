@@ -23,7 +23,7 @@ refused() {
 echo "persona — file contract"
 # P1
 OUT1="$("$P" --file "$FIX" 2>&1)"; rc=$?
-check "P1: a gkc-shaped file is accepted" test "$rc" = 0
+check "P1: a well-formed file is accepted" test "$rc" = 0
 check "P1: one begin marker, named for the file" test "$(printf '%s\n' "$OUT1" | grep -c '^<<<PERSONA persona-ok$')" = 1
 check "P1: one end marker" test "$(printf '%s\n' "$OUT1" | grep -c '^>>>END PERSONA$')" = 1
 EXPECT="$(awk '/^## Reviewer prompt/ {f=1; next} /^## / && f {exit} f' "$FIX")"
@@ -78,8 +78,8 @@ check "P5: tabs and newlines stay fine" "$P" --file "$SB/tab.md"
 check "P5:   and the tab survives into the block" bash -c '"$1" --file "$2" | grep -q "indented$(printf "\t")by a tab"' _ "$P" "$SB/tab.md"
 
 # P6
-cp "$FIX" "$SB/gkc-reviewer.md"
-check "P6: the name is the basename minus .md" test "$("$P" --name "$SB/gkc-reviewer.md")" = gkc-reviewer
+cp "$FIX" "$SB/house-reviewer.md"
+check "P6: the name is the basename minus .md" test "$("$P" --name "$SB/house-reviewer.md")" = house-reviewer
 cp "$FIX" "$SB/Bad Name!.md"
 refused "P6: a name outside [a-z0-9][a-z0-9._-]{0,40}" 'name' "$SB/Bad Name!.md"
 check "P6: --name refuses it too" bash -c '! "$1" --name "$2"' _ "$P" "$SB/Bad Name!.md"
@@ -112,10 +112,10 @@ check "P10:   and prints no block" test -z "$NOUT"
 check "P7: output is deterministic" bash -c 'a="$("$1" --file "$2")" && [ -n "$a" ] && [ "$a" = "$("$1" --file "$2")" ]' _ "$P" "$FIX"
 
 # P8
-REAL="${PERSONA_REAL:-${PERSONAS_DIR:-$HERE/../../../personas}/gkc-reviewer.md}"
+REAL="${PERSONA_REAL:-$(ls "${PERSONAS_DIR:-$HERE/../../../personas}"/*-reviewer.md 2>/dev/null | head -1)}"
 if [ -f "$REAL" ]; then
-  check "P8: the real gkc-reviewer.md passes" "$P" --file "$REAL"
-  check "P8: and is named gkc-reviewer" test "$("$P" --name "$REAL")" = gkc-reviewer
+  check "P8: the real $(basename "$REAL") passes" "$P" --file "$REAL"
+  check "P8: and is named after its file" test "$("$P" --name "$REAL")" = "$(basename "$REAL" .md)"
 else
   echo "  - P8 skipped: $REAL is absent"
 fi

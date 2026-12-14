@@ -88,7 +88,7 @@ usage: pr-review.sh <pr> [options]     <pr>: N, owner/repo#N or a PR URL, run fr
   --yes               with --post, skip the prompt (for CI; posts unattended)
   --sonnet            find with $SONNET_MODEL instead of the opus default (cheaper)
   --no-brief          skip stage 0.5, the plain-language brief of the PR
-  --style <name>      inline styles/<name>.md (the house checks, e.g. gkc) into the finder and
+  --style <name>      inline styles/<name>.md (the house checks, e.g. architect) into the finder and
                       refuter prompts; PR_REVIEW_STYLE is the default, the flag wins
   --findings <file>   skip stage 1, validate an existing findings.json
   --jobs <n>          parallel validators (default $JOBS)

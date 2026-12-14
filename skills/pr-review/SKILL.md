@@ -123,16 +123,16 @@ file. `PR_REVIEW_DIR` moves the store. Read the report before saying anything ab
 ## Styles
 
 `--style <name>` (or `PR_REVIEW_STYLE`) names a checklist in `styles/<name>.md`, inlined into
-every finder and refuter prompt. The first style is `gkc`: the checks distilled from gkc's
-reviews in `styles/gkc.md`. The name must match `[a-z0-9][a-z0-9_-]*` and is resolved only inside `styles/`. It is validated before anything is spent — an invalid or unknown style
+every finder and refuter prompt. The first style is `architect`: the maintainers' review
+checklist in `styles/architect.md`. The name must match `[a-z0-9][a-z0-9_-]*` and is resolved only inside `styles/`. It is validated before anything is spent — an invalid or unknown style
 exits 1 and lists the styles that exist — and an omitted `--style` leaves the assembled prompts
 byte-identical. A styled run caches apart from an unstyled one.
 
 A **style is what must hold** — the house checks a finding must answer (no second public path,
-cost per call, type before rename, and the rest of `styles/gkc.md`). A **persona is how a
+cost per call, type before rename, and the rest of `styles/architect.md`). A **persona is how a
 reviewer reads** — a profile whose `## Reviewer prompt` section shapes the finders' voice and
 evidence habits. They are separate files because they compose and change independently:
-`--style gkc` runs with no persona, `--persona gkc-reviewer.md` runs beside any style's
+`--style architect` runs with no persona, `--persona <name>-reviewer.md` runs beside any style's
 checklist, and editing a persona can never quietly change the checks that gate a merge.
 
 ## Reviewing through a persona
@@ -145,8 +145,8 @@ PR_REVIEW_FINDERS=ollama:<model> PR_REVIEW_REFUTER=ollama:<model> \
 `--persona <file>` points the finders at a reviewer profile: the file's `## Reviewer prompt`
 section is added to each finder prompt, with engine-owned evidence classes (tests, docs,
 version, shape, convention) put in scope. The brief and the refuter never see the profile text;
-the refuter only gets the classes and judges them with its usual burden. The first persona is
-`gkc-reviewer.md`, built from gkc's review history at `~/work/personas/gkc-reviewer.md` and
+the refuter only gets the classes and judges them with its usual burden. Personas live in
+`~/work/personas/<name>-reviewer.md`, built from a reviewer's history and
 rebuilt daily by an out-of-repo refresh job that lives with `~/work/personas`.
 
 - **Local only.** `--post`, `--inline`, `--yes` and `--findings` are refused, and no fix PR is opened.

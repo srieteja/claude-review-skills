@@ -501,13 +501,13 @@ check "R2:   everything else (the burden text included) is unchanged" bash -c \
   'sed "/^## Evidence classes\$/,/^\$/d" "$0" | cmp -s - "$1"' "$W/refute.prompt" "$HERE/fixtures/golden-refute-template.prompt"
 
 echo "refute --style: a name, resolved only inside styles/"
-for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'gkc\n1d')" "$(printf 'gkc\nw %s/style-sentinel' "$SB")"; do
+for bad in '../README' 'a/b' 'Bad' '-x' "$(printf 'architect\n1d')" "$(printf 'architect\nw %s/style-sentinel' "$SB")"; do
   run --style "$bad"
   check "S1: --style '$(printf '%s' "$bad" | tr '\n' '~')' is refused" [ "$RC" = 1 ]
   check "S1:   with the name rule in the message" grep -q 'invalid style name' "$SB/out"
 done
 check "S1: the sed command in a name was never run" [ ! -e "$SB/style-sentinel" ]
-run --style gkc
+run --style architect
 check "S2: a real style still runs" [ "$RC" = 0 ]
 check "S2:   and its checklist is in the prompt" grep -q 'No second public path' "$W/refute.prompt"
 check "S2:   and a blank line separates it from the next paragraph" bash -c 'grep -B1 "^Record the check" "$1" | head -1 | grep -q "^$"' _ "$W/refute.prompt"
@@ -516,7 +516,7 @@ check "S2:   and a blank line separates it from the next paragraph" bash -c 'gre
 run --style ''
 check "S3: --style '' is refused" [ "$RC" = 1 ]
 check "S3:   saying the value is empty" grep -q 'not empty' "$SB/out"
-PR_REVIEW_STYLE=gkc run --style ''
+PR_REVIEW_STYLE=architect run --style ''
 check "S3: --style '' does not fall back to PR_REVIEW_STYLE" [ "$RC" = 1 ]
 
 # A scratch copy of the engine (prompts, lenses, styles) that the next cases may break.
@@ -527,7 +527,7 @@ crun() { # crun args... -- refute from the scratch copy
   STUB_CALLS="$SB/calls" "$CP/skills/pr-review/refute" --findings "$SB/f.json" --tree "$SB/repo" --root "$SB/repo" \
     --work "$W" --jobs 1 "$@" > "$SB/out" 2>&1
   RC=$?; }
-ln -s gkc.md "$CP/skills/pr-review/styles/linked.md"
+ln -s architect.md "$CP/skills/pr-review/styles/linked.md"
 crun --style linked
 check "S4: a style file that is a symlink is refused" [ "$RC" = 1 ]
 check "S4:   saying it is not a regular file" grep -q 'regular file' "$SB/out"

@@ -70,7 +70,7 @@ usage: refute --findings <file> --tree <dir> --root <repo> [options]
                       evidence: REFUTED needs quoted counter-evidence, else UNVERIFIABLE
   --doctrine <file>   SOUL.md doctrine (default: \$REVIEW_SOUL, else \$HOME/.reviews/SOUL.md)
                       only Evidence standard, Severity and Checks reach the prompt
-  --style <name>      inline styles/<name>.md (the house checks, e.g. gkc) at __STYLE__;
+  --style <name>      inline styles/<name>.md (the house checks, e.g. architect) at __STYLE__;
                       PR_REVIEW_STYLE is the env default, the flag wins
   --lens              also judge the engine's evidence classes (lens/refuter.txt): tests:, docs:,
                       version:, shape:, convention: claims. The burden is unchanged.
