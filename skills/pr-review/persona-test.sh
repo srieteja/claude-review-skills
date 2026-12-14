@@ -73,18 +73,40 @@ printf '## Reviewer prompt\nok\rhidden\n' > "$SB/m5.md"
 refused "P5: a carriage return in the file" 'control' "$SB/m5.md"
 printf '## Reviewer prompt\nok \033[2Jhidden\n' > "$SB/m6.md"
 refused "P5: an escape byte in the file" 'control' "$SB/m6.md"
-check "P5: tabs and newlines stay fine" "$P" --file "$FIX"
+printf '## Reviewer prompt\nindented\tby a tab\nsecond line\n' > "$SB/tab.md"
+check "P5: tabs and newlines stay fine" "$P" --file "$SB/tab.md"
+check "P5:   and the tab survives into the block" bash -c '"$1" --file "$2" | grep -q "indented$(printf "\t")by a tab"' _ "$P" "$SB/tab.md"
 
 # P6
 cp "$FIX" "$SB/gkc-reviewer.md"
 check "P6: the name is the basename minus .md" test "$("$P" --name "$SB/gkc-reviewer.md")" = gkc-reviewer
 cp "$FIX" "$SB/Bad Name!.md"
 refused "P6: a name outside [a-z0-9][a-z0-9._-]{0,40}" 'name' "$SB/Bad Name!.md"
-check "P6: --name refuses it too" bash -c "! '$P' --name '$SB/Bad Name!.md'"
+check "P6: --name refuses it too" bash -c '! "$1" --name "$2"' _ "$P" "$SB/Bad Name!.md"
+NLN="$SB/good
+BAD.md"
+cp "$FIX" "$NLN"
+check "P6: --name refuses a name with a line break in it" bash -c '! "$1" --name "$2"' _ "$P" "$NLN"
+refused "P6: --file refuses a name with a line break in it" 'name' "$NLN"
 cp "$FIX" "$SB/$(printf 'a%.0s' $(seq 1 42)).md"
 refused "P6: a 42-character name" 'name' "$SB/$(printf 'a%.0s' $(seq 1 42)).md"
 cp "$FIX" "$SB/plain.txt"
 check "P6: a file with no .md keeps its whole basename" test "$("$P" --name "$SB/plain.txt")" = plain.txt
+
+# P5b: a code fence in the section keeps its "## " lines, and the section ends at the next real heading
+printf '## Reviewer prompt\nbefore\n```\n## not a heading\ninside\n```\nafter-fence\n~~~\n## also not\n~~~\nafter-tilde\n## Stats\nnot-in-section\n' > "$SB/fence.md"
+FOUT="$("$P" --file "$SB/fence.md" 2>&1)"; frc=$?
+check "P9: a fenced file is accepted" test "$frc" = 0
+check "P9: a '## ' line inside a fence stays in the section" bash -c 'printf "%s\n" "$1" | grep -q "^## not a heading$"' _ "$FOUT"
+check "P9: text after the fence stays" bash -c 'printf "%s\n" "$1" | grep -q "^after-fence$"' _ "$FOUT"
+check "P9: a tilde fence is tracked too" bash -c 'printf "%s\n" "$1" | grep -q "^after-tilde$"' _ "$FOUT"
+check "P9: the next real heading still ends the section" bash -c '! printf "%s\n" "$1" | grep -q "^not-in-section$"' _ "$FOUT"
+
+# P10: a failing frame read is fatal, not a silently shorter block
+mkdir -p "$SB/noframe"; cp "$P" "$SB/noframe/persona"
+NOUT="$("$SB/noframe/persona" --file "$FIX" 2>/dev/null)"; nrc=$?
+check "P10: a missing frame file refuses with exit 1" test "$nrc" = 1
+check "P10:   and prints no block" test -z "$NOUT"
 
 # P7
 check "P7: output is deterministic" bash -c 'a="$("$1" --file "$2")" && [ -n "$a" ] && [ "$a" = "$("$1" --file "$2")" ]' _ "$P" "$FIX"
