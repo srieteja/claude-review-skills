@@ -316,7 +316,9 @@ for a in "$@"; do
 done
 key="$(basename "${prompt_file%.prompt}")"
 cp "$prompt_file" "$STUB_LOG/fprompt-ollama.$key"
-{ echo "GH_TOKEN=${GH_TOKEN-<unset>}"; echo "GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}"; echo "GH_CONFIG_DIR=${GH_CONFIG_DIR-<unset>}"; } > "$STUB_LOG/pyenv.$key"
+# Log presence only, never a credential value.
+is_set() { if [ -n "${!1+x}" ]; then echo set; else echo "<unset>"; fi; }
+{ echo "GH_TOKEN=$(is_set GH_TOKEN)"; echo "GITHUB_TOKEN=$(is_set GITHUB_TOKEN)"; echo "GH_CONFIG_DIR=${GH_CONFIG_DIR-<unset>}"; } > "$STUB_LOG/pyenv.$key"
 diff="$(dirname "$prompt_file")/$key.diff"
 prompt="$(cat "$prompt_file" 2>/dev/null)"
 stub_log ollama-find "model=$model" "prompt-file=$prompt_file"
@@ -1405,7 +1407,7 @@ check "O3: the neutral run exits 0" test "$prc" = 0
 check "O3: no persona, lens or placeholder text in any finder or refuter prompt" bash -c \
   '! grep -lE "PERSONA|__LENS__|__PERSONA__|evidence classes|Reviewer profile" "$0"/fprompt-* "$0"/prompt.*' "$O3"
 check "O3: the fake tokens reach a neutral ollama finder" bash -c \
-  'for f in "$0"/pyenv.*; do grep -q "^GH_TOKEN=fake-gh-token-1$" "$f" && grep -q "^GITHUB_TOKEN=fake-github-token-2$" "$f" && grep -q "^GH_CONFIG_DIR=<unset>$" "$f" || exit 1; done; ls "$0"/pyenv.* >/dev/null' "$O3"
+  'for f in "$0"/pyenv.*; do grep -q "^GH_TOKEN=set$" "$f" && grep -q "^GITHUB_TOKEN=set$" "$f" && grep -q "^GH_CONFIG_DIR=<unset>$" "$f" || exit 1; done; ls "$0"/pyenv.* >/dev/null' "$O3"
 
 # O9: a persona run launches the ollama finder without GitHub credentials.
 check "O9: the ollama finder runs with GH_TOKEN and GITHUB_TOKEN unset, GH_CONFIG_DIR=/nonexistent" bash -c \
