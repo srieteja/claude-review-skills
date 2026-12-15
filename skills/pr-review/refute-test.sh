@@ -521,7 +521,7 @@ check "S3: --style '' does not fall back to PR_REVIEW_STYLE" [ "$RC" = 1 ]
 
 # A scratch copy of the engine (prompts, lenses, styles) that the next cases may break.
 CP="$SB/cp"; mkdir -p "$CP/skills/pr-review"; ln -s "$HERE/../../lib" "$CP/lib"
-for f in refute refute.prompt agy-quota.sh burden lens styles verdict.schema.json; do cp -R "$HERE/$f" "$CP/skills/pr-review/$f"; done
+for f in refute refute.prompt agy-quota.sh burden finding-id.jq lens styles verdict.schema.json; do cp -R "$HERE/$f" "$CP/skills/pr-review/$f"; done
 crun() { # crun args... -- refute from the scratch copy
   W="$SB/w.$RANDOM"; : > "$SB/calls"; : > "$SB/calls.models"
   STUB_CALLS="$SB/calls" "$CP/skills/pr-review/refute" --findings "$SB/f.json" --tree "$SB/repo" --root "$SB/repo" \
