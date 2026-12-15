@@ -454,8 +454,10 @@ check "  an is_error result with neither a status nor the wording is not" \
 check "  a 429 in a successful result is not" \
   test "$(quota '{"type":"result","is_error":false,"api_error_status":429,"result":"x"}')" = none
 # The wording fires on a result event only: never on what the model said along the way.
+# Built outside the command substitution: an apostrophe inside "$(...)" confuses bash 3.2.
+said_it='[{"type":"assistant","message":{"content":[{"type":"text","text":"You'"'"'ve hit your limit · resets 9pm (UTC)"}]}},{"type":"result","is_error":false,"result":"done"}]'
 check "  an assistant text saying it, then a successful result, is not" \
-  test "$(quota '[{"type":"assistant","message":{"content":[{"type":"text","text":"You'"'"'ve hit your limit · resets 9pm (UTC)"}]}},{"type":"result","is_error":false,"result":"done"}]')" = none
+  test "$(quota "$said_it")" = none
 check "  nor an is_error assistant event when no result event follows" \
   test "$(quota '[{"type":"assistant","is_error":true,"result":"You hit your limit · resets 9:20pm (UTC)"}]')" = none
 check "  nor the reset time in that text" \
@@ -770,7 +772,7 @@ check "quota_resume_at: a reset beyond 7 days ahead uses the fallback" bash -c '
   [ "$(quota_resume_at $((now + 3 * 86400)) 1000)" = $((now + 3 * 86400 + 60)) ]' _ "$HERE"
 check "fmt_epoch: formats an epoch with GNU date" bash -c '. "$1/quota-resume.sh"; TZ=UTC fmt_epoch 86400 | grep -qx "1970-01-02 00:00"' _ "$HERE"
 mkdir -p "$SANDBOX/bsd-date"
-printf '#!/bin/sh\ncase "$1" in -d) exit 1 ;; esac\ncase "$1" in -r) shift; e=$1; shift; exec /bin/date -d "@$e" "$@" ;; esac\nexec /bin/date "$@"\n' > "$SANDBOX/bsd-date/date"; chmod +x "$SANDBOX/bsd-date/date"
+printf '#!/bin/sh\ncase "$1" in -d) exit 1 ;; esac\ncase "$1" in -r) shift; e=$1; shift; /bin/date -d "@$e" "$@" 2>/dev/null || exec /bin/date -r "$e" "$@"; exit ;; esac\nexec /bin/date "$@"\n' > "$SANDBOX/bsd-date/date"; chmod +x "$SANDBOX/bsd-date/date"
 check "fmt_epoch: falls back to BSD date -r when -d is refused" bash -c '. "$1/quota-resume.sh"; PATH="$2:$PATH"; TZ=UTC fmt_epoch 86400 2>/dev/null | grep -qx "1970-01-02 00:00"' _ "$HERE" "$SANDBOX/bsd-date"
 check "quota_defer_fallback: the default is five hours" bash -c '. "$1/quota-resume.sh"; unset AUTOFIX_DEFER_FALLBACK; [ "$(quota_defer_fallback)" = 18000 ]' _ "$HERE"
 for bad in 0 000 -5 abc 1.5 99999999999; do
