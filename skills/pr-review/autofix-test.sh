@@ -5,7 +5,9 @@
 # machine.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SB="$(mktemp -d "${TMPDIR:-/tmp}/autofix-test.XXXXXX")"; trap '[ -n "${KEEP:-}" ] || rm -rf "$SB"' EXIT
+SB="$(mktemp -d "${TMPDIR:-/tmp}/autofix-test.XXXXXX")"
+SB="$(cd "$SB" && pwd -P)"             # macOS TMPDIR ends in '/'; paths compared below are normalized
+trap '[ -n "${KEEP:-}" ] || rm -rf "$SB"' EXIT
 export TMPDIR="$SB"                    # autofix.sh's mktemp work dirs land in the sandbox
 fail=0; n=0
 . "$HERE/test-lib.sh"
