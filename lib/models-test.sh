@@ -196,5 +196,18 @@ verify_rows() { env -i PATH="$PATH" HOME=/h bash -c '. "$1"; _rows verify agent 
 check "verify rows, best first: fable, then glm-5.3-flash" \
   test "$(verify_rows)" = "anthropic:claude-fable-5-2 ollama:glm-5.3-flash "
 
+# rv [VAR=val...]: resolve_verify in a clean shell; prints the spec, rc kept.
+rv() { env -i HOME="$SB/home" PATH="$SB/bin:$PATH" STUB_LOG="$SB/log" REVIEW_SKILLS_CONFIG=/nonexistent \
+    REVIEW_SKILLS_CACHE="$SB/vcache" "$@" bash -c '. "$1"; resolve_verify' _ "$HERE/common.sh"; }
+rm -rf "$SB/vcache"
+check "resolve_verify: claude signed in picks fable" \
+  test "$(rv STUB_CLAUDE=in OLLAMA_API_KEY=k 2>/dev/null)" = "anthropic:claude-fable-5-2"
+rm -rf "$SB/vcache"
+check "resolve_verify: claude out, ollama serving glm-5.3-flash picks it" \
+  test "$(rv OLLAMA_API_KEY=k 2>/dev/null)" = "ollama:glm-5.3-flash"
+rm -rf "$SB/vcache"
+check "resolve_verify: nothing reachable fails with no spec" \
+  bash -c '! out="$(env -i HOME="$1/home" PATH="$1/bin:$PATH" STUB_LOG="$1/log" REVIEW_SKILLS_CONFIG=/nonexistent REVIEW_SKILLS_CACHE="$1/vcache" STUB_OLLAMA_IDS="kimi-k3" OLLAMA_API_KEY=k bash -c ". \"\$2\"; resolve_verify" _ "$1" "$2" 2>/dev/null)" && [ -z "$out" ]' _ "$SB" "$HERE/common.sh"
+
 [ "$fail" -eq 0 ] && printf '\n\033[32mall models checks passed\033[0m\n' || printf '\n\033[31mmodels checks FAILED\033[0m\n'
 exit $fail

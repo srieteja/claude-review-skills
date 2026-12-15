@@ -785,17 +785,7 @@ def verify_spec():
     if env_model:
         return None, env_model, None
     common = HERE.parent.parent / "lib" / "common.sh"
-    script = (
-        '. "$1"; load_config; CLAUDE_OK=0; _MODELS_MANUAL=0; '
-        'if anthropic_ready; then CLAUDE_OK=1; fi; '
-        # What resolve_models does in auto mode: ask each backend what it serves (cached for a
-        # day), so _spec_reachable can match an agy or ollama row; a backend that does not answer
-        # leaves its list empty.
-        '_MODELS_AGY="$(models_of agy)" || _MODELS_AGY=""; '
-        '_MODELS_OLLAMA="$(models_of ollama)" || _MODELS_OLLAMA=""; '
-        'while IFS= read -r s; do [ -z "$s" ] || '
-        '{ _spec_reachable "$s" && { printf "%s" "$s"; exit 0; }; }; done < <(_rows verify agent); '
-        'exit 1')
+    script = '. "$1"; load_config; resolve_verify'
     try:
         p = subprocess.run(["bash", "-c", script, "_", str(common)], capture_output=True,
                            text=True, timeout=180, stdin=subprocess.DEVNULL)
