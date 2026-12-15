@@ -158,6 +158,21 @@ resolve_models() {
   fi
 }
 
+# resolve_verify: prints the first reachable `verify agent` row (the daily learn job's tier) and
+# returns 0, or prints nothing and returns 1. Always probes the backends, as auto mode does,
+# whatever REVIEW_SKILLS_MODELS says: the job names a model it can actually call.
+resolve_verify() {
+  local s
+  _MODELS_MANUAL=0
+  if anthropic_ready; then CLAUDE_OK=1; else CLAUDE_OK=0; fi
+  _MODELS_AGY="$(models_of agy)" || _MODELS_AGY=""
+  _MODELS_OLLAMA="$(models_of ollama)" || _MODELS_OLLAMA=""
+  while IFS= read -r s; do
+    [ -z "$s" ] || ! _spec_reachable "$s" || { printf '%s' "$s"; return 0; }
+  done < <(_rows verify agent)
+  return 1
+}
+
 # same_family <refuter> <finder...>: sets SAME_FAMILY (1: the refuter shares a finder's family).
 same_family() {
   local r f
