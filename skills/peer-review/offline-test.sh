@@ -155,7 +155,7 @@ setup; run 7 --no-cache
 check "probe passes: exits 0"                      rc_is 0
 check "  runs intense, options passed through"     logged intense-review.sh "7 --no-cache"
 check "  never runs the regular review"            [ "$(calls pr-review.sh)" = 0 ]
-check "  tells the engine its fix PR is ours"      logged intense-review.sh "7 --no-cache --no-fix"
+check "  never asks the engine to skip a fix"     not logged intense-review.sh "--no-fix"
 check "  says so"                                  said "ENGINE=intense"
 check "  probes the refuter's model, not a default" logged curl '"model":"glm-5.3-flash"'
 check "  the key goes on stdin"                    logged curl-config "Bearer k-secret-123"
@@ -172,7 +172,7 @@ check "  never calls curl"                         [ "$(calls curl)" = 0 ]
 check "  runs the regular review"                  [ "$(calls pr-review.sh)" = 1 ]
 check "  says so"                                  said "ENGINE=regular"
 check "  with pr-review's own defaults, no ollama leaking in from env" \
-      logged pr-review.sh "7 --no-fix REFUTER= FINDERS="
+      logged pr-review.sh "7 REFUTER= FINDERS="
 check "  decides in the regular store"             decided "$REG" approve
 check "  nothing in the intense store"             [ ! -e "$INT/decision" ]
 
@@ -196,6 +196,11 @@ setup; unset OLLAMA_API_KEY PEER_REVIEW_ENGINE; export PR_REVIEW_PRESET=intense;
 check "the regular engine never inherits a preset" logged pr-review.sh "PRESET="
 check "  of any kind"                              not logged pr-review.sh "PRESET=intense"
 check "  never runs intense"                       [ "$(calls intense-review.sh)" = 0 ]
+setup; unset OLLAMA_API_KEY PEER_REVIEW_ENGINE; run 7 --no-cache --style architect
+check "--style passes through to the regular engine" logged pr-review.sh "7 --no-cache --style architect"
+setup; run 7 --ship --style architect
+check "a decision step --ship takes no --style"    rc_is 1
+check "  and reviews nothing"                      [ "$(calls pr-review.sh)" = 0 ]
 setup; export STUB_CURL_RC=28 STUB_CURL_CODE=000; run 7
 check "intense, probe times out: fails, no fallback" rc_is 1
 check "  probe is capped"                          logged curl "--max-time"
@@ -357,6 +362,11 @@ done
 setup; run 7 --sha abc123
 check "--sha (the decision is about the live head)" rc_is 1
 check "  says why"                                 says "--sha"
+setup; run 7 --persona /some/persona.md
+check "--persona (a lens must never freeze a decision)" rc_is 1
+check "  says why"                                 says "--persona is not supported here"
+check "  the path is not taken for a PR"           not says "unexpected argument"
+check "  no review"                                [ "$(calls intense-review.sh)" = 0 ]
 setup; CWD="$C" run 7
 check "outside a git repo"                         rc_is 1
 check "  says why"                                 says "git repo"

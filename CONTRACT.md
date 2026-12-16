@@ -13,6 +13,7 @@ This is what a program built on top of these skills can rely on: a scheduler tha
 | `peer-review.sh <N> --decide <approve\|request-changes\|fix> [--body-file <f>]` | the same clone | Re-freeze a different decision without a new review. |
 | `pr-review.sh <N> [flags]` | the same clone | The regular review on its own (see its `SKILL.md`). |
 | `review_learn.py <profile\|stats\|distill>` | anywhere | The learned reviewer profile, as JSON on stdout. |
+| `review_learn.py daily --since <ts>` | anywhere | Distill the human ship events since `<ts>`; writes `learn/daily/<date>.md` and prints the result as JSON. |
 
 ## Output
 

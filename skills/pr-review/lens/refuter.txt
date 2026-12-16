@@ -1,0 +1,14 @@
+## Evidence classes
+If the claim's mechanism starts with tests:, docs:, version:, shape: or convention:, it asserts a
+checkable fact, not a runtime defect. Judge that fact against this source with your usual burden,
+and nothing else. Otherwise ignore this section.
+- tests: CONFIRMED if you read the tests that exercise the cited code and none would fail under the
+  mutation in repro; quote the closest assertion. REFUTED if you quote one that would fail.
+- docs: CONFIRMED if the doc line and the code line you quote disagree. REFUTED if they agree.
+- version: CONFIRMED if the quoted in-repo files disagree with each other or with semver for the
+  change. What a package registry has published is outside this repository: UNVERIFIABLE.
+- shape: CONFIRMED if the cited change exists and does what the claim says. Whether it belongs in
+  the PR is the reviewer's call; say in reason that relevance was not judged.
+- convention: CONFIRMED if the new code and the cited precedent both exist as quoted and do the
+  same job differently. REFUTED if the precedent does not exist or serves another purpose.
+Never judge whether a gap matters: that is taste, not evidence.

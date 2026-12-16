@@ -1,7 +1,7 @@
 # Adversarial PR review pipeline
 
 `~/.claude/skills/pr-review/pr-review.sh` — one or more finders review a PR (default: Opus 5.5), a
-refuter tries to refute each finding against the PR-head source (default: Gemini 3.8 Flash), and
+refuter tries to refute each finding against the PR-head source (default: Gemini 4 Hydrogen), and
 only what survives is reported. `~/.claude/skills/intense-review/` is a preset over it: two
 finders, an ollama refuter, the evidence burden, no dollar cap.
 
@@ -22,7 +22,7 @@ inverted, given one claim at a time and told to default to REFUTED when it canno
 | 0 | `gh` + `git clone --shared` at PR head SHA | `pr.diff`, `tree/` |
 | 0.5 | `claude -p --model claude-sonnet-5-5 --effort medium`, no tools | `reviews/pr<N>-explainer.md` |
 | 1 | each finder in `PR_REVIEW_FINDERS` (default `claude -p --model claude-opus-5-5 --effort medium`) × each slice | `findings.json` |
-| 2 | `refute` with `PR_REVIEW_REFUTER` (default `agy --model gemini-3.8-flash-high`), one call per claim | `verdicts/<id>.json` |
+| 2 | `refute` with `PR_REVIEW_REFUTER` (default `agy --model gemini-4-hydrogen-high`), one call per claim | `verdicts/<id>.json` |
 | 3 | `jq` join on claim id → `agree.jq` (multi-finder) → `report.jq` | `reviews/pr<N>-review.md` |
 | 4 | `gh pr comment` | posted, only after confirmation |
 
@@ -58,7 +58,7 @@ checked"** and bucketed with disputed, never with confirmed. A missing check is 
 flowchart LR
   D[pr.diff + tree @ head SHA] --> S{feature slices + _cross}
   S --> A["anthropic finder<br/>opus-5-5 @medium"]
-  S --> G["agy finder<br/>gemini-3.8-flash-high"]
+  S --> G["agy finder<br/>gemini-4-hydrogen-high"]
   A --> FF[feature findings]
   G --> FF
   FF --> T{"test slices t01 …<br/>+ feature findings + brief"}
@@ -126,7 +126,7 @@ what it gates. Under `evidence`, TRUE_CLAIM may come back UNVERIFIABLE, and both
 
 | run (2026-09-29) | TRUE_CLAIM | FAKE_FILE | FAKE_MECH |
 |---|---|---|---|
-| `agy:gemini-3.8-flash-high`, strict | CONFIRMED | REFUTED | REFUTED |
+| `agy:gemini-4-hydrogen-high`, strict | CONFIRMED | REFUTED | REFUTED |
 | `ollama:glm-5.3-flash`, evidence, run 1 | CONFIRMED | REFUTED | REFUTED |
 | same, run 2 | UNVERIFIABLE | REFUTED | REFUTED |
 | same, run 3 | CONFIRMED | REFUTED | REFUTED |
@@ -139,14 +139,14 @@ The ollama refuter did read the pinned tree. TRUE_CLAIM is false in the live tre
 
 - `agy` parses `-p` greedily — the prompt must be attached as `-p='...'`.
 - The clean verdict object is `.structured_output`; `.response` carries tool-narration keys.
-- Validator model is `gemini-3.8-flash-high`; agy also offers `-medium` and `-low`, which encode the effort in the id.
+- Validator model is `gemini-4-hydrogen-high`; agy encodes the effort in the id (e.g. `gemini-4-hydrogen-medium`).
 - **agy quota is per model.** A 429 `RESOURCE_EXHAUSTED` from one model leaves the others runnable, and the reset can be days away.
   - `refute` reads only the `AGY_ERROR:` line on stderr (`agy-quota.sh`). A quota hit moves the claim to the next model in `PR_REVIEW_REFUTER_FALLBACK` instead of spending its retry. It also drops `$WORK/exhausted/<model>`, so queued claims skip that model.
   - A claude refuter (`anthropic:` or `ollama:`) reports a spent account (a 429, or the limit wording with a reset time) only in its result event; `quota_hit` in `last-event.jq` reads it, for refute and for stage 1 alike. A signed-out, unpaid or unauthorised account (401, 402, 403) is `auth_hit`: stage 1 and the implementer fail with a sign-in message, never a deferral, and a refuter chain just moves on.
   - Any other failure keeps the old rule: one retry on the same model, then ERROR.
   - The fallback can change the burden calibration. A claim refuted by pro or opus wasn't judged by the flash model the burden was tuned on, so every verdict carries `.model`.
   - The agy *finder* in `/intense-review` does **not** fall back yet. Its `AGY_ERROR` 429 on stderr defers stage 1 (exit 75) like a claude finder's session limit.
-  - A validator call is capped by `PR_REVIEW_REFUTE_TIMEOUT` (8m). A timeout is an ordinary failed call: retried like any other: two tries on the same model, then the claim is left unchecked (ERROR). The chain advances only when a link is out of quota or unavailable. `gemini-3.8-flash-medium` is the faster refuter tier; switching to it is a config decision.
+  - A validator call is capped by `PR_REVIEW_REFUTE_TIMEOUT` (8m). A timeout is an ordinary failed call: retried like any other: two tries on the same model, then the claim is left unchecked (ERROR). The chain advances only when a link is out of quota or unavailable. `gemini-4-hydrogen-medium` is the faster refuter tier; switching to it is a config decision.
   - Duplicate claims (same file, line within 3, same claim, same finder family) are validated once and the verdict copied to the rest.
   - Stage 1 starts the largest diff first, so the long slice does not start last; an ollama finder is wrapped in `PR_REVIEW_S1_TIMEOUT`.
   - The ollama finder client (`lib/ollama_messages.py`) confines `Read`, `Glob` and `Grep` to the pinned clone and, via `--allow-read DIR` (repeatable), to extra read-only roots; stage 1 passes the run's work dir, where the prompt's diff, file list and metadata live. Roots are realpath-resolved (a symlink cannot leave one) and `.git` is refused under each.
@@ -154,7 +154,7 @@ The ollama refuter did read the pinned tree. TRUE_CLAIM is false in the live tre
 - Targets bash 3.2 (macOS system bash): no `mapfile`, no `wait -n`, no associative arrays.
 - Posting is never automatic. The report file is always written first.
 
-- `agy --json-schema` takes a path. `claude --json-schema` takes inline JSON. `gemini-3.8-flash-high` takes no `--effort`.
+- `agy --json-schema` takes a path. `claude --json-schema` takes inline JSON. `gemini-4-hydrogen-high` takes no `--effort`.
 
 ## Which models run
 
@@ -218,6 +218,17 @@ There is no measured recall figure for Sonnet on this pipeline, unlike the ollam
 Until there is, a zero-finding `--sonnet` run means less than a zero-finding Opus run and
 should be reported that way.
 
+## Reviewer persona
+
+`--persona <file>` adds a reviewer profile to the finders only. Decisions:
+
+- **Flag-only, local.** No environment knob, no posting, no stage 5; the run is an experiment, not a verdict.
+- **One section.** Only `## Reviewer prompt` is used, behind a frame and between `<<<PERSONA <name>` and `>>>END PERSONA`. The block is inserted last, after the placeholder substitutions, so profile text is never rewritten.
+- **Engine-owned lens.** `lens/finder.txt` puts the evidence classes in scope; `lens/refuter.txt` gives the refuter the same classes via `refute --lens`. The refuter never sees profile text.
+- **Cache.** Without a persona the finder prompt id hashes the same bytes as before, so existing caches hold. With one, the lens and block are part of the id.
+- **Isolation.** The report goes under `persona-<name>/`; an ollama finder runs without GitHub credentials; the brief is unchanged.
+- **Peer review** refuses the flag: a frozen decision comes from the neutral review.
+
 ## Open issues
 
 - **The stage-2 escape guard moves files it did not see written.**
@@ -232,3 +243,4 @@ should be reported that way.
 ## Not done
 
 - Multi-round debate between the models — worth revisiting if DISPUTED volume is high.
+- Measuring refuter accuracy on the lens classes (tests, docs, version, shape, convention).

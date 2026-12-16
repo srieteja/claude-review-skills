@@ -109,7 +109,9 @@ while [ $# -gt 0 ]; do
     # A decision is about the PR as it stands; findings against an ancestor would be stale
     # the moment they were frozen.
     --sha) die "--sha is not supported here: the decision is about the PR's current head" ;;
-    --findings|--jobs) [ $# -ge 2 ] || die "$1 needs a value"; PASS+=("$1" "$2"); shift ;;
+    # A reviewer lens is a local experiment; a frozen decision must come from the neutral review.
+    --persona) die "--persona is not supported here: a decision comes from the neutral review" ;;
+    --findings|--jobs|--style) [ $# -ge 2 ] || die "$1 needs a value"; PASS+=("$1" "$2"); shift ;;
     -h|--help) usage ;;
     -*) PASS+=("$1") ;;
     *) [ -z "$PR" ] || die "unexpected argument: $1"; PR="$1" ;;
@@ -440,14 +442,14 @@ rm -f "$OUTDIR/merged.json" "$OUTDIR/meta.json"
 say "reviewing #$PR by $AUTHOR ($ENGINE)"
 # Each store passed explicitly, so the engine writes where this script reads. The regular
 # review resolves its own finders and refuter: regular pins and a preset in the environment are
-# dropped. --no-fix:
-# the fix PR is this script's decision, frozen for a human, not the engine's stage 5.
+# dropped. The engine reviews and holds its findings; the fix PR is this script's own decision,
+# frozen for a human in prepare and opened only by --ship.
 review_rc=0
 if [ "$ENGINE" = intense ]; then
-  PR_REVIEW_INTENSE_DIR="$STORE" "$INTENSE" "$PR" ${PASS[@]+"${PASS[@]}"} --no-fix || review_rc=$?
+  PR_REVIEW_INTENSE_DIR="$STORE" "$INTENSE" "$PR" ${PASS[@]+"${PASS[@]}"} || review_rc=$?
 else
   env -u PR_REVIEW_FINDERS -u PR_REVIEW_REFUTER -u PR_REVIEW_PRESET PR_REVIEW_DIR="$STORE" \
-    "$REGULAR" "$PR" ${PASS[@]+"${PASS[@]}"} --no-fix || review_rc=$?
+    "$REGULAR" "$PR" ${PASS[@]+"${PASS[@]}"} || review_rc=$?
 fi
 if [ "$review_rc" -ne 0 ]; then
   [ "$review_rc" -eq 75 ] && exit 75 || die "the review of #$PR failed"

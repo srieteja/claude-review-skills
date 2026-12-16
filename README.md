@@ -73,8 +73,8 @@ $ review-skills models          # claude only
   intense  anthropic:claude-opus-5-5@medium -> refuted by anthropic:claude-sonnet-5-5  (same family as a finder: weaker refutation)
 
 $ review-skills models          # claude, agy and ollama
-  regular  anthropic:claude-opus-5-5@medium -> refuted by agy:gemini-3.8-flash-high
-  intense  anthropic:claude-opus-5-5@medium agy:gemini-3.8-flash-high -> refuted by ollama:glm-5.3-flash
+  regular  anthropic:claude-opus-5-5@medium -> refuted by agy:gemini-4-hydrogen-high
+  intense  anthropic:claude-opus-5-5@medium agy:gemini-4-hydrogen-high -> refuted by ollama:glm-5.3-flash
 ```
 
 ## Run from a checkout
@@ -127,7 +127,7 @@ If you build on top of these skills, for example a scheduler or a dashboard, wra
   - output from the anthropic finder.
 
   A run in which the anthropic finder produced nothing can request changes, but it cannot approve.
-- **Fix PRs.** Fix PRs are opened only for authors listed in `PR_REVIEW_FIX_AUTHORS`, which is empty by default. For everyone else, confirmed findings become a request for changes.
+- **Fix PRs.** The review run (`pr-review`) never opens one. `peer-review` prepares a fix PR, and `--ship` opens it, only for authors listed in `PR_REVIEW_FIX_AUTHORS` (empty by default) or when you choose `fix`. For everyone else, confirmed findings become a request for changes.
 - **Engine.** peer-review runs the regular `pr-review` by default. It runs `intense-review` only when asked (`--intense` or `PEER_REVIEW_ENGINE=intense`), and then fails rather than fall back if its third-family refuter isn't ready.
 
 ## Repo knobs

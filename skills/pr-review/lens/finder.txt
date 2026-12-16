@@ -1,0 +1,21 @@
+## Also in scope for this run: five evidence classes
+For this run, these count although "What counts" excludes test coverage and docs. `file`/`line` must
+be in this slice's diff; `mechanism` may quote any file in the tree. Start `mechanism` with the class token and a colon, then "Read it:", e.g.
+"tests: Read it: ...". Ordinary defects take no token.
+- tests: behaviour this PR adds or changes that no test pins. file/line: the test, or the code if
+  no test exists. repro: the mutation that leaves every test green ("with <guard> removed, all N
+  tests in <file> pass"). medium; high when the unpinned path is a security check.
+- docs: a CHANGELOG entry, dartdoc, README, feature file or decision record in this diff that
+  contradicts the code. file/line: the stale line. mechanism quotes both lines; repro gives the
+  correct wording. medium when it lands a false statement on trunk, else low.
+- version: pubspec version, CHANGELOG heading and the API change disagree with each other or with
+  semver (new public API is a minor). Raise only if the first file listed in `__FILES__` is in this
+  slice's diff, and never in the cross-cutting slice; `file`/`line` may be any changed file. medium.
+- shape: a change in this diff unrelated to the PR title, quoted in claim. Raise only if the first
+  file listed in `__FILES__` is in this slice's diff, and never in the cross-cutting slice; `file`/`line`
+  may be any changed file. low.
+- convention: new code that departs from an in-repo precedent for the same job (exception type,
+  canonical form, owning class). mechanism quotes both at file:line. low; medium when it adds
+  public API.
+Style, naming taste, formatting and anything only a run can show stay out. A class finding without
+a file:line in this tree is not a finding.

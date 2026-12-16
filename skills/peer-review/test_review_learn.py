@@ -1,5 +1,7 @@
 """peer-review/review_learn.py -- capture, metrics, profile, distill and writer. Every
 test runs against temp stores and a temp learn dir; the LLM is always a stub, never claude."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -494,6 +496,215 @@ class TestDistill(Profile):
                          and rl.load_profile().get("cursor"))
 
 
+class TestDaily(Profile):
+    """The daily subcommand: a --since-bounded distill plus its written report."""
+
+    def stub(self, ops):
+        calls = []
+
+        def llm(prompt):
+            calls.append(prompt)
+            return json.dumps({"ops": ops})
+        llm.calls = calls
+        return llm
+
+    def since(self, days=2):
+        return (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def report(self, out):
+        self.assertTrue(out["path"].endswith("daily/2026-10-24.md"), out)
+        return Path(out["path"]).read_text()
+
+    def test_since_bounds_the_batch_and_the_report_names_applied_rules(self):
+        self.put_events(ev(1, days_ago=3), ev(2, days_ago=1))
+        llm = self.stub([{"op": "add", "text": "One line per finding.", "target": "writer",
+                          "effect": "style", "events": ["e2"]}])
+        out = rl.daily(llm=llm, since=self.since(2), model="stub", now=NOW)
+        self.assertEqual((out["events"], out["applied"], out["rejected"]), (1, 1, 0))
+        self.assertNotIn('"id": "e1"', llm.calls[0])       # the older ship is outside the window
+        text = self.report(out)
+        self.assertIn("## Applied rules (1)", text)
+        self.assertIn("One line per finding.", text)
+        rid = [r for r in rl.load_profile()["rules"] if r["text"] == "One line per finding."][0]["id"]
+        self.assertIn("`%s` (add)" % rid, text)
+
+    def test_a_support_op_names_the_cited_rule(self):
+        self.put_events(ev(1))
+        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
+                                   "effect": "style", "events": ["e1"]}]), now=NOW)
+        rid = [r for r in rl.load_profile()["rules"] if r["text"] == "Terse."][0]["id"]
+        self.put_events(ev(2, days_ago=0))
+        out = rl.daily(llm=self.stub([{"op": "support", "rule": rid, "events": ["e2"]}]),
+                       since=self.since(1), model="stub", now=NOW)
+        self.assertEqual(out["applied"], 1)
+        self.assertIn("`%s` (support): Terse." % rid, self.report(out))
+
+    def test_rejections_carry_id_text_and_reason(self):
+        self.put_events(ev(1))
+        out = rl.daily(llm=self.stub([
+            {"op": "add", "text": "Bad target.", "target": "refuter", "effect": "style", "events": ["e1"]},
+            {"op": "support", "rule": "r99", "events": ["e1"]},
+        ]), since=self.since(2), model="stub", now=NOW)
+        self.assertEqual((out["applied"], out["rejected"]), (0, 2))
+        text = self.report(out)
+        self.assertIn("## Rejected ops (2)", text)
+        self.assertIn('"Bad target."', text)
+        self.assertIn("bad target or effect", text)
+        self.assertIn("unknown rule", text)
+
+    def test_errors_log_tail_is_in_the_report(self):
+        self.learn.mkdir(parents=True, exist_ok=True)
+        (self.learn / "errors.log").write_text(
+            "".join("2026-10-24T00:00:0%dZ line %d\n" % (i % 10, i) for i in range(30)))
+        out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
+        self.assertEqual(out["errors"], 20)
+        text = self.report(out)
+        self.assertIn("line 29", text)
+        self.assertNotIn("line 9\n", text)                 # only the last 20 lines
+
+    def test_a_model_substitution_is_stated(self):
+        note = "verify tier resolved to ollama:glm-5.3-flash, not anthropic:claude-fable-5-2"
+        out = rl.daily(llm=self.stub([]), since=self.since(1), model="glm-5.3-flash",
+                       model_note=note, now=NOW)
+        self.assertEqual(out["model_note"], note)
+        text = self.report(out)
+        self.assertIn("- Model substitution: " + note, text)
+        self.assertIn("- Model: glm-5.3-flash", text)
+
+    def test_no_reachable_model_still_writes_a_report_with_the_reason(self):
+        with mock.patch.object(rl, "verify_spec", return_value=(None, None, "no verify-tier model is reachable")):
+            out = rl.daily(since=self.since(1), now=NOW)
+        self.assertIn("error", out)
+        self.assertIn("no verify-tier model is reachable", out["error"])
+        text = self.report(out)
+        self.assertIn("## Error", text)
+        self.assertIn("no verify-tier model is reachable", text)
+
+    def test_the_verify_tier_resolves_through_the_real_probe(self):
+        # No mock of verify_spec: the models.tsv `verify agent` rows and models.sh decide.
+        home = tempfile.mkdtemp()
+        env = {"PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_USE_API_KEY": "1",
+               "ANTHROPIC_API_KEY": "sk-test"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            spec, model, note = rl.verify_spec()
+        self.assertEqual(spec, "anthropic:claude-fable-5-2")
+        self.assertEqual(model, "claude-fable-5-2")
+        self.assertIsNone(note)
+
+    def test_the_verify_tier_with_no_backend_says_so(self):
+        home = tempfile.mkdtemp()
+        bindir = tempfile.mkdtemp()
+        for name, body in (("claude", "echo '{\"loggedIn\": false}'"), ("agy", "exit 1")):
+            stub = os.path.join(bindir, name)
+            with open(stub, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(stub, 0o755)
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home}
+        with mock.patch.dict(os.environ, env, clear=True):
+            spec, model, note = rl.verify_spec()
+        self.assertIsNone(spec)
+        self.assertEqual(note, "no verify-tier model is reachable")
+
+    def test_the_verify_tier_reaches_the_ollama_row_through_the_real_probe(self):
+        # Nothing mocked: claude signed out, no agy, ollama answering. The probe has to learn
+        # which models ollama serves before the `verify agent` ollama row can be reachable.
+        home = tempfile.mkdtemp()
+        bindir = tempfile.mkdtemp()
+        for name, body in (
+                ("claude", "echo '{\"loggedIn\": false}'"),
+                ("agy", "exit 1"),
+                ("curl", 'case "$*" in *http_code*) printf 200 ;; '
+                         '*) echo \'{"data":[{"id":"glm-5.3-flash"}]}\' ;; esac')):
+            stub = os.path.join(bindir, name)
+            with open(stub, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(stub, 0o755)
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home,
+               "OLLAMA_API_KEY": "k-test", "REVIEW_SKILLS_CACHE": os.path.join(home, "cache")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            spec, model, note = rl.verify_spec()
+        self.assertEqual((spec, model), ("ollama:glm-5.3-flash", "glm-5.3-flash"))
+        self.assertIn("fable unreachable", note)
+
+    def test_the_verify_tier_names_the_substitution_when_fable_is_unreachable(self):
+        home = tempfile.mkdtemp()
+        bindir = tempfile.mkdtemp()
+        stub = os.path.join(bindir, "claude")
+        with open(stub, "w") as fh:
+            fh.write("#!/bin/sh\necho '{\"loggedIn\": false}'\n")
+        os.chmod(stub, 0o755)
+        agy = os.path.join(bindir, "agy")
+        with open(agy, "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(agy, 0o755)
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home}
+        fake = mock.Mock(returncode=0, stdout="ollama:glm-5.3-flash")
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(rl.subprocess, "run", return_value=fake):
+            spec, model, note = rl.verify_spec()
+        self.assertEqual((spec, model), ("ollama:glm-5.3-flash", "glm-5.3-flash"))
+        self.assertIn("fable unreachable", note)
+
+    def test_an_ollama_spec_routes_through_the_direct_client(self):
+        with mock.patch.object(rl, "ollama_call", return_value="ok") as oc:
+            self.assertEqual(rl.verify_llm("ollama:glm-5.3-flash", "glm-5.3-flash")("P"), "ok")
+        oc.assert_called_once_with("P", "glm-5.3-flash")
+
+    def test_ollama_call_returns_the_result_and_reports_failures(self):
+        good = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "result": "hi"}), stderr="")
+        with mock.patch.object(rl.subprocess, "run", return_value=good):
+            self.assertEqual(rl.ollama_call("p", "m"), "hi")
+        bad = mock.Mock(returncode=2, stdout="", stderr="boom")
+        with mock.patch.object(rl.subprocess, "run", return_value=bad):
+            with self.assertRaises(RuntimeError):
+                rl.ollama_call("p", "m")
+
+    def test_a_probe_that_cannot_run_is_reported(self):
+        with mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp()}, clear=True), \
+                mock.patch.object(rl.subprocess, "run", side_effect=OSError("no bash")):
+            spec, model, note = rl.verify_spec()
+        self.assertIsNone(spec)
+        self.assertIn("could not run the model probe", note)
+
+    def test_ollama_call_runs_from_an_empty_private_dir_that_is_removed_after(self):
+        seen = {}
+
+        def fake(argv, **kw):
+            cwd = argv[-1]
+            seen["cwd"], seen["empty"] = cwd, os.listdir(cwd) == []
+            return mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "result": "x"}), stderr="")
+        with mock.patch.object(rl.subprocess, "run", side_effect=fake):
+            rl.ollama_call("p", "m")
+        self.assertTrue(seen["empty"])
+        self.assertNotEqual(seen["cwd"], tempfile.gettempdir())
+        self.assertFalse(os.path.exists(seen["cwd"]))
+
+    def test_an_ollama_error_result_raises(self):
+        err = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "is_error": True}), stderr="")
+        with mock.patch.object(rl.subprocess, "run", return_value=err):
+            with self.assertRaises(RuntimeError):
+                rl.ollama_call("p", "m")
+
+    def test_the_error_tail_reads_only_the_end_of_a_large_log(self):
+        path = os.path.join(tempfile.mkdtemp(), "errors.log")
+        with open(path, "w") as fh:
+            fh.write("old\n" * 100000 + "last\n")
+        tail = rl._error_tail(path)
+        self.assertEqual(tail[-1], "last")
+        self.assertEqual(len(tail), 20)
+
+    def test_an_empty_batch_still_writes_the_daily_file(self):
+        out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
+        self.assertEqual((out["events"], out["applied"], out["rejected"]), (0, 0, 0))
+        text = self.report(out)
+        self.assertIn("- Events: 0", text)
+        self.assertIn("## Applied rules (0)", text)
+
+    def test_a_bad_since_is_refused_by_the_cli(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rl.main(["daily", "--since", "yesterday"]), 1)
+
+
 class TestDecay(Profile):
     """Plan test 8."""
 
@@ -703,6 +914,42 @@ class TestWriteBody(Base):
         out = TEMPLATE + "\nThanks.\n"
         rl.write_body_dir(d, llm=lambda p: out)
         self.assertEqual((d / "decision" / "body.md").read_text(), out)
+
+
+class TestClaudeCredentials(unittest.TestCase):
+    """claude() runs the CLI the way the probe does: config.env loaded, anthropic_env applied."""
+
+    def run_claude(self, config_lines, env_extra=None):
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "claude"
+            stub.write_text('#!/bin/sh\nprintf \'{"type":"result","result":"%s|%s"}\' '
+                            '"${ANTHROPIC_API_KEY:-none}" "${CLAUDE_CONFIG_DIR:-none}"\n')
+            stub.chmod(0o755)
+            cfg = Path(d) / "config.env"
+            cfg.write_text("\n".join(config_lines) + "\n")
+            cfg.chmod(0o600)
+            env = {"PATH": os.environ["PATH"], "HOME": d, "PR_REVIEW_LEARN_CLAUDE": str(stub),
+                   "REVIEW_SKILLS_CONFIG": str(cfg)}
+            env.update(env_extra or {})
+            with mock.patch.dict(os.environ, env, clear=True):
+                return rl.claude("p", "m", "medium", 30), d
+
+    def test_a_key_that_only_config_env_holds_reaches_the_call(self):
+        out, _ = self.run_claude(["ANTHROPIC_USE_API_KEY=1", "ANTHROPIC_API_KEY=sk-from-config"])
+        self.assertEqual(out, "sk-from-config|none")
+
+    def test_the_claude_config_dir_from_config_env_reaches_the_call(self):
+        with tempfile.TemporaryDirectory() as cdir:
+            out, _ = self.run_claude(["REVIEW_CLAUDE_CONFIG_DIR=%s" % cdir])
+        self.assertEqual(out, "none|%s" % cdir)
+
+    def test_an_exported_key_is_stripped_without_the_opt_in(self):
+        out, _ = self.run_claude([], {"ANTHROPIC_API_KEY": "sk-exported"})
+        self.assertEqual(out, "none|none")
+
+    def test_an_opt_in_without_a_key_fails_the_call(self):
+        with self.assertRaises(RuntimeError):
+            self.run_claude(["ANTHROPIC_USE_API_KEY=1"])
 
 
 class TestEffortClamp(unittest.TestCase):

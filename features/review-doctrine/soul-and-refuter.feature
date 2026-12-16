@@ -1,8 +1,8 @@
 # language: en
-Feature: Review doctrine and the gkc-style refuter
+Feature: Review doctrine and the maintainer-style refuter
   The review process keeps its behavioural doctrine in SOUL.md, one file the owner can read and
   edit. The refuter reads the doctrine's Evidence, Severity and Checks sections and reviews the
-  way gkc does: no claim without an anchor and an evidence class, docs drift and test bite are
+  way the maintainers do: no claim without an anchor and an evidence class, docs drift and test bite are
   findings, and a refutation needs counter-evidence at the reviewed SHA.
 
   @race Two appliers, or a read while an apply is in flight, must not interleave: the applier
