@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# persona -- a reviewer-profile file in, the delimited prompt block out. Pure, like `route`: no
+# network, no models. Refusals are one line, "pr-review: persona: <why>", exit 1.
+#   persona --file <f>   validate <f>, print lens/frame.txt (named) then the markered section
+#   persona --name <f>   print the profile's name (basename minus .md), validated
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MAX_FILE=262144   # 256 KiB
+MAX_SECTION=16384 # 16 KiB
+refuse() { echo "pr-review: persona: $*" >&2; exit 1; }
+
+MODE=""; F=""
+case "${1:-}" in
+  --file|--name) MODE="$1"; [ $# -eq 2 ] || refuse "usage: persona --file|--name <file>"; F="$2" ;;
+  *) refuse "usage: persona --file|--name <file>" ;;
+esac
+
+name_of() {
+  local n; n="$(basename "$1")"; n="${n%.md}"
+  # A bash match over the whole string: a line-oriented grep passes "good<LF>BAD" on its first line.
+  [[ "$n" =~ ^[a-z0-9][a-z0-9._-]{0,40}$ ]] \
+    || refuse "name '$n' must match [a-z0-9][a-z0-9._-]{0,40} (the file's basename minus .md)"
+  printf '%s' "$n"
+}
+
+NAME="$(name_of "$F")" || exit 1
+[ "$MODE" = --name ] && { printf '%s\n' "$NAME"; exit 0; }
+
+[ -f "$F" ] && [ -r "$F" ] || refuse "cannot read $F"
+SIZE="$(wc -c < "$F" | tr -d ' ')"
+[ "$SIZE" -gt 0 ] || refuse "$F is empty"
+[ "$SIZE" -le "$MAX_FILE" ] || refuse "$F is $SIZE bytes, which exceeds the $MAX_FILE-byte limit"
+# A NUL byte: the count of bytes left after deleting them differs from the file's size.
+[ "$(LC_ALL=C tr -d '\000' < "$F" | wc -c | tr -d ' ')" = "$SIZE" ] || refuse "$F contains a NUL byte"
+grep -qiE '<<<PERSONA|>>>END PERSONA' "$F" \
+  && refuse "$F contains a persona marker (<<<PERSONA or >>>END PERSONA)"
+# Control bytes other than tab and newline (a CR, an escape sequence) can hide text from the
+# reader of the profile while the model still reads it.
+LC_ALL=C grep -q "[$(printf '\001-\010\013-\037\177')]" "$F" \
+  && refuse "$F contains a control character other than tab and newline"
+
+# The section runs to the next "## " heading outside a code fence (a ``` or ~~~ line toggles one).
+SECTION="$(awk '
+  /^## Reviewer prompt[ \t]*$/ && !f {f=1; next}
+  f && /^ {0,3}(```|~~~)/ {fence = !fence}
+  f && !fence && /^## / {exit}
+  f' "$F")"
+grep -q '^## Reviewer prompt[[:space:]]*$' "$F" || refuse "$F has no '## Reviewer prompt' section"
+printf '%s' "$SECTION" | grep -q '[^[:space:]]' || refuse "the '## Reviewer prompt' section of $F is empty"
+SLEN="$(printf '%s\n' "$SECTION" | wc -c | tr -d ' ')"
+[ "$SLEN" -le "$MAX_SECTION" ] || refuse "the '## Reviewer prompt' section is $SLEN bytes, which exceeds the $MAX_SECTION-byte limit"
+
+# The trailing x keeps the frame's own final newlines through the command substitution.
+FRAME="$(sed "s|<name>|$NAME|" "$HERE/lens/frame.txt" && printf x)" || refuse "cannot read the frame $HERE/lens/frame.txt"
+printf '%s' "${FRAME%x}"
+printf '<<<PERSONA %s\n' "$NAME"
+printf '%s\n' "$SECTION"
+printf '>>>END PERSONA\n'

@@ -87,8 +87,8 @@ shim() {
   } > "$D/bin/agy"
   chmod +x "$D/bin/agy"
 }
-# No stage 5: this pins a fix author's PR, and only the detector is under test.
-run() { ( cd "$ROOT" && PATH="$D/bin:$D/fixture/gh:$PATH" PR_REVIEW_FIX_AUTHORS="" bash "$HERE/pr-review.sh" "$PR" --sha "$PIN_SHA" --findings "$D/findings.json" --no-brief ) > "$D/log" 2>&1; }
+# A review holds its findings -- nothing is fixed -- and only the detector is under test.
+run() { ( cd "$ROOT" && PATH="$D/bin:$D/fixture/gh:$PATH" bash "$HERE/pr-review.sh" "$PR" --sha "$PIN_SHA" --findings "$D/findings.json" --no-brief ) > "$D/log" 2>&1; }
 
 # --- case 1: untracked scratch is quarantined, including a whole directory ---
 say "case 1: untracked escape is quarantined"

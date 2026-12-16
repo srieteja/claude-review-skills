@@ -6,11 +6,15 @@ the body writer follows.
   metrics   stats                      -- edit ratio, agreement, keep rate, rerun rate, per arm
   profile   distill, seed, update_rule, delete_rule -- versioned rules; the LLM proposes ops,
                                           this code validates them and does every count
+  daily     daily --since <ts>         -- distills the human ship events since <ts> and writes
+                                          learn/daily/<date>.md (rules applied and rejected,
+                                          errors.log tail, any model substitution)
   writer    write-body                 -- restyles a request-changes body under the active
                                           writer rules; any lost CONFIRMED marker reverts it
 
 Store (PR_REVIEW_LEARN_DIR, else $PR_REVIEW_STATE/learn, else ~/.local/state/pr-review/learn):
   events.jsonl  bodies/<event-id>.json  profile.json  history/profile-v<N>.json  errors.log
+  daily/<date>.md
 
 `record` and `write-body` are hooks: they always exit 0, never print to stdout (callers parse
 peer-review's), and log failures to errors.log. PR_REVIEW_LEARN=off turns them into no-ops.
@@ -26,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -588,8 +593,13 @@ def claude(prompt, model, effort, timeout):
             "--strict-mcp-config", "--setting-sources", "",
             "--disallowedTools", "Bash", "Read", "Grep", "Glob", "Write", "Edit", "NotebookEdit",
             "Task", "WebSearch", "WebFetch"]
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                       cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL)
+    # Through lib/common.sh like the probe: config.env is loaded and anthropic_env supplies the
+    # credentials and REVIEW_CLAUDE_CONFIG_DIR, so the call reaches the account the probe checked.
+    script = '. "$1"; shift; load_config; anthropic_env "$@"'
+    common = HERE.parent.parent / "lib" / "common.sh"
+    p = subprocess.run(["bash", "-c", script, "_", str(common)] + argv, capture_output=True,
+                       text=True, timeout=timeout, cwd=tempfile.gettempdir(),
+                       stdin=subprocess.DEVNULL)
     if p.returncode != 0:
         raise RuntimeError("claude exited %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
     ev = last_event(json.loads(p.stdout))
@@ -656,15 +666,25 @@ def _event_for_prompt(e):
                         for x in e.get("dropped") or []]}
 
 
-def distill(llm=None, now=None):
+def distill(llm=None, now=None, since=None):
     """One LLM call maps new human ship events to add/support/contradict ops. Code validates each
     op and does all the counting; an op that cites an unknown, old or unattended event, touches a
-    pinned rule, or re-adds a tombstoned text is rejected."""
+    pinned rule, or re-adds a tombstoned text is rejected.
+
+    `since` (a datetime) bounds the batch to events at or after it; the daily job passes the
+    last 24 hours, so a long backlog is not replayed into one call."""
     now = now or utcnow()
     ensure_seed()
     p = load_profile()
     done = set(p["distilled"])
     new = [e for e in read_events() if e.get("kind") == "ship" and e.get("human") and e["id"] not in done]
+    if since is not None:
+        def fresh(e):
+            try:
+                return parse_ts(e["ts"]) >= since
+            except (KeyError, TypeError, ValueError):
+                return False  # an event with no readable ts cannot be placed in the window; it stays in the store, so a later unbounded distill still sees it
+        new = [e for e in new if fresh(e)]
     if not new:
         return {"events": 0, "applied": 0, "rejected": 0, "version": p["version"]}
     rules = "\n".join(json.dumps({k: r.get(k) for k in ("id", "text", "target", "effect", "scope", "pinned")})
@@ -684,57 +704,65 @@ def distill(llm=None, now=None):
         done = set(p["distilled"])
         valid = {e["id"] for e in new} - done
         tombs = {t["text_hash"] for t in p["deleted"]}
-        applied, rejected = 0, []
+        applied, rejected, applied_rules = 0, [], []
         for op in ops:
-            why = _apply(p, op, valid, tombs, now)
+            why, rid = _apply(p, op, valid, tombs, now)
             if why:
-                rejected.append({"op": op, "why": why})
+                rejected.append({"op": op, "why": why, "id": op.get("rule") if isinstance(op, dict) else None,
+                                 "text": op.get("text") if isinstance(op, dict) else None})
             else:
                 applied += 1
+                text = op.get("text") if op.get("op") == "add" else None
+                if text is None:
+                    try:
+                        text = _find(p, rid)["text"]
+                    except (KeyError, TypeError):
+                        pass  # report-only: a rule with no stored text is still listed by id and op
+                applied_rules.append({"id": rid, "op": op.get("op"), "text": text})
         p["distilled"] = sorted(done | valid)
         saved = save_profile(p, "distill: %d applied, %d rejected" % (applied, len(rejected)), now)
     for r in rejected:
         log_error("distill rejected %s: %s" % (r["why"], json.dumps(r["op"])[:300]))
     return {"events": len(new), "applied": applied, "rejected": len(rejected),
-            "rejections": rejected, "version": saved["version"]}
+            "rejections": rejected, "applied_rules": applied_rules, "version": saved["version"]}
 
 
 def _apply(p, op, valid, tombs, now):
-    """None when op was applied, else why it wasn't."""
+    """(None, rule id) when op was applied, else (why, None)."""
     if not isinstance(op, dict):
-        return "not an object"
+        return "not an object", None
     ids = op.get("events")
     if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
-        return "no events"
+        return "no events", None
     if not set(ids) <= valid:
-        return "cites events not in this batch: %s" % sorted(set(ids) - valid)
+        return "cites events not in this batch: %s" % sorted(set(ids) - valid), None
     ids = list(dict.fromkeys(ids))
     kind = op.get("op")
     if kind == "add":
         text = op.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_RULE_CHARS:
-            return "bad text"
+            return "bad text", None
         if op.get("target") not in TARGETS or op.get("effect") not in EFFECTS:
-            return "bad target or effect"
+            return "bad target or effect", None
         try:
             scope = _scope(op.get("scope") or {})
         except ValueError as exc:
-            return str(exc)
+            return str(exc), None
         h = text_hash(text)
         if h in tombs:
-            return "tombstoned"
+            return "tombstoned", None
         same = [r for r in p["rules"] if text_hash(r["text"]) == h]
         if same:
-            return _cite(same[0], "support", ids)
-        new_rule(p, text.strip(), op["target"], op["effect"], scope, "distill", now, support=ids)
-        return None
+            return _cite(same[0], "support", ids), same[0]["id"]
+        return None, new_rule(p, text.strip(), op["target"], op["effect"], scope, "distill",
+                              now, support=ids)["id"]
     if kind in ("support", "contradict"):
         try:
             r = _find(p, op.get("rule"))
         except KeyError:
-            return "unknown rule"
-        return _cite(r, "support" if kind == "support" else "contra", ids)
-    return "unknown op"
+            return "unknown rule", None
+        return _cite(r, "support" if kind == "support" else "contra", ids), r["id"]
+    return "unknown op", None
 
 
 def _cite(rule, field, ids):
@@ -743,6 +771,145 @@ def _cite(rule, field, ids):
     other = rule["contra" if field == "support" else "support"]
     rule[field] = list(dict.fromkeys(rule[field] + [i for i in ids if i not in other]))
     return None
+
+
+# ---- the daily distill (the plan's section F job) -------------------------------------------
+
+def verify_spec():
+    """(spec, model, note): the first reachable `verify agent` row, resolved by models.sh.
+
+    PR_REVIEW_LEARN_MODEL overrides the tier. When the tier resolves below the fable row, the
+    note names the substitution: on the VPS only glm-5.3-flash answers through the claude
+    subprocess, and no report may downgrade a model silently."""
+    env_model = os.environ.get("PR_REVIEW_LEARN_MODEL")
+    if env_model:
+        return None, env_model, None
+    common = HERE.parent.parent / "lib" / "common.sh"
+    script = '. "$1"; load_config; resolve_verify'
+    try:
+        p = subprocess.run(["bash", "-c", script, "_", str(common)], capture_output=True,
+                           text=True, timeout=180, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, None, "could not run the model probe: %s" % str(exc)[:200]
+    spec = p.stdout.strip()
+    if p.returncode != 0 or not spec:
+        return None, None, "no verify-tier model is reachable"
+    model = spec.split(":", 1)[1].split("@")[0]
+    note = None
+    if "claude-fable" not in model:
+        note = ("verify tier resolved to %s, not anthropic:claude-fable-5-2 "
+                "(fable unreachable on this transport)" % spec)
+    return spec, model, note
+
+
+def ollama_call(prompt, model, timeout=900):
+    """One tool-less call through the direct ollama client, the transport the verify row names."""
+    engine = HERE.parent.parent
+    fd, pf = tempfile.mkstemp(suffix=".md")
+    with os.fdopen(fd, "w") as f:
+        f.write(prompt)
+    cwd = tempfile.mkdtemp(prefix="learn-verify-")  # empty and private: the client's read tools see nothing
+    try:
+        script = ('. "$1"; ollama_api_env python3 "$2" --endpoint "$OLLAMA_ORIGIN/v1/messages" '
+                  '--model "$3" --prompt-file "$4" --cwd "$5" --max-turns 1')
+        p = subprocess.run(["bash", "-c", script, "_", str(engine / "lib" / "common.sh"),
+                            str(engine / "lib" / "ollama_messages.py"), model, pf,
+                            cwd],
+                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            raise RuntimeError("ollama exited %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
+        ev = last_event(json.loads(p.stdout))
+        if ev.get("is_error") or not isinstance(ev.get("result"), str):
+            raise RuntimeError("ollama returned no result")
+        return ev["result"]
+    finally:
+        try:
+            os.unlink(pf)
+        except OSError:
+            pass  # best-effort cleanup of our own temp prompt file; the call's result already stands
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def verify_llm(spec, model):
+    if spec and spec.startswith("ollama:"):
+        return lambda prompt: ollama_call(prompt, model)
+    effort = clamp_effort(os.environ.get("PR_REVIEW_LEARN_EFFORT", "medium"))
+    return lambda prompt: claude(prompt, model, effort, 900)
+
+
+def _error_tail(path, n=20):
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [line for line in lines if line.strip()][-n:]
+
+
+def daily(since, llm=None, model=None, model_note=None, now=None):
+    """Distill the human ship events since `since` and write learn/daily/<date>.md.
+
+    Returns the CLI result object. The report names every applied and rejected rule, the
+    errors.log tail, and any model substitution the verify tier forced."""
+    now = now or utcnow()
+    since_dt = parse_ts(since) if isinstance(since, str) else since
+    spec = None
+    if llm is None:
+        spec, resolved, note = verify_spec()
+        model = model or resolved
+        model_note = model_note or note
+        if model:
+            llm = verify_llm(spec, model)
+        else:
+            res = {"events": 0, "applied": 0, "rejected": 0,
+                   "error": model_note or "no verify-tier model is reachable"}
+    if llm is not None:
+        try:
+            res = distill(llm=llm, now=now, since=since_dt)
+        except Exception as exc:  # a broken store or a bad batch: the report still lands, and names the error under ## Error
+            res = {"events": 0, "applied": 0, "rejected": 0, "error": str(exc)}
+
+    date = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    path = learn_dir() / "daily" / (date + ".md")
+    lines = ["# Daily learn — %s" % date, "", "- Since: %s" % fmt_ts(since_dt)]
+    if os.environ.get("PR_REVIEW_LEARN_MODEL"):
+        lines.append("- Model: %s (PR_REVIEW_LEARN_MODEL)" % model)
+    elif spec:
+        lines.append("- Model: %s" % spec)
+    elif model:
+        lines.append("- Model: %s" % model)
+    else:
+        lines.append("- Model: unresolved")
+    if model_note:
+        lines.append("- Model substitution: %s" % model_note)
+    lines += ["- Events: %s" % res.get("events", 0), ""]
+    if res.get("error"):
+        lines += ["## Error", "", str(res["error"]), ""]
+    applied = res.get("applied_rules") or []
+    lines += ["## Applied rules (%d)" % res.get("applied", 0), ""]
+    lines += ["- `%s` (%s): %s" % (r.get("id"), r.get("op"), r.get("text")) for r in applied] or ["(none)"]
+    rejections = res.get("rejections") or []
+    lines += ["", "## Rejected ops (%d)" % res.get("rejected", 0), ""]
+    rendered = []
+    for r in rejections:
+        rid, text = r.get("id"), r.get("text")
+        rendered.append("- %s%s — %s" % (("`%s` " % rid) if rid else "", '"%s" ' % text if text else "",
+                                         r.get("why")))
+    lines += rendered or ["(none)"]
+    errors = _error_tail(learn_dir() / "errors.log")
+    lines += ["", "## Errors (last %d from errors.log)" % len(errors), ""]
+    lines += ["- %s" % e for e in errors] or ["(none)"]
+    write_atomic(path, "\n".join(lines) + "\n")
+
+    out = {"date": date, "path": str(path), "since": fmt_ts(since_dt),
+           "events": res.get("events", 0), "applied": res.get("applied", 0),
+           "rejected": res.get("rejected", 0), "model": model, "model_note": model_note,
+           "errors": len(errors)}
+    if res.get("error"):
+        out["error"] = res["error"]
+    return out
 
 
 # ---- the writer -------------------------------------------------------------------------------
@@ -855,6 +1022,8 @@ def _parser():
     sub.add_parser("distill")
     sub.add_parser("seed")
     sub.add_parser("profile")
+    dl = sub.add_parser("daily")
+    dl.add_argument("--since", required=True, help="ISO timestamp; the batch starts here")
     return ap
 
 
@@ -891,6 +1060,13 @@ def main(argv=None):
         out = distill()
     elif a.cmd == "seed":
         out = import_seed() or load_profile()
+    elif a.cmd == "daily":
+        try:
+            parse_ts(a.since)
+        except ValueError:
+            print(json.dumps({"error": "bad --since: %s (want YYYY-MM-DDTHH:MM:SSZ)" % a.since}))
+            return 1
+        out = daily(a.since)
     else:
         out = view(load_profile())
     print(json.dumps(out, indent=2, sort_keys=True))

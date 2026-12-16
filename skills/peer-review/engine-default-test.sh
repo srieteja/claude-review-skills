@@ -70,7 +70,7 @@ check "--intense: intense"                         said "ENGINE=intense"
 check "  runs intense once"                        [ "$(calls intense-review.sh)" = 1 ]
 check "  never runs the regular review"            [ "$(calls pr-review.sh)" = 0 ]
 check "  --intense is not passed to the engine"    not logged intense-review.sh "--intense"
-check "  --no-fix still is"                        logged intense-review.sh "7 --no-fix"
+check "  no review options are invented"           grep -qxF "7" "$C/log/intense-review.sh"
 
 setup; PEER_REVIEW_ENGINE=intense run 7
 check "PEER_REVIEW_ENGINE=intense: intense"        said "ENGINE=intense"

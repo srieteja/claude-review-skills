@@ -7,7 +7,7 @@
 #
 #   refute --findings f.json --tree <dir> --root <repo> [--work <dir>] [--jobs N]
 #          [--transport agy|anthropic|ollama] [--model <id>] [--cross]
-#          [--burden strict|evidence] [--doctrine <file>]
+#          [--burden strict|evidence] [--doctrine <file>] [--style <name>] [--lens]
 #
 # Reads   <findings.json>  {"findings":[{"id","file","line","claim","mechanism","repro"}]}
 # Writes  <work>/verdicts/<id>.json  {"id","verdict","evidence","reason","model"}, one per
@@ -31,7 +31,11 @@ MODEL=""
 CHAIN_IN="${PR_REVIEW_REFUTER_CHAIN:-}"
 BURDEN=strict
 CROSS=0
+LENS=0
 DOCTRINE_ARG=""
+# A --style names a checklist (styles/<name>.md) inlined at __STYLE__; PR_REVIEW_STYLE is the
+# env default, the flag wins. pr-review.sh validates the name before spending anything.
+STYLE="${PR_REVIEW_STYLE:-}"
 # PR_REVIEW_AGY_TIMEOUT is the deprecated name of PR_REVIEW_REFUTE_TIMEOUT.
 refute_defaults; TIMEOUT="$REFUTE_TIMEOUT"; JOBS="$REFUTE_JOBS"
 # 0 would mean no ceiling to timeout(1) and no job slot: refuse both before any call is made.
@@ -55,7 +59,7 @@ usage: refute --findings <file> --tree <dir> --root <repo> [options]
   --jobs <n>          claims in flight at once (default $JOBS)
   --transport <t>     agy (default) | anthropic -- claude -p on your Claude login, read-only
                       | ollama -- claude -p via ollama.com, Read-only
-  --model <id>        validator model (agy default: gemini-3.8-flash-high; else required)
+  --model <id>        validator model (agy default: gemini-4-hydrogen-high; else required)
                       agy: on a per-model quota error, falls back through
                       PR_REVIEW_REFUTER_FALLBACK (default: claude-opus-4-6-thinking;
                       "" pins --model)
@@ -66,6 +70,10 @@ usage: refute --findings <file> --tree <dir> --root <repo> [options]
                       evidence: REFUTED needs quoted counter-evidence, else UNVERIFIABLE
   --doctrine <file>   SOUL.md doctrine (default: \$REVIEW_SOUL, else \$HOME/.reviews/SOUL.md)
                       only Evidence standard, Severity and Checks reach the prompt
+  --style <name>      inline styles/<name>.md (the house checks, e.g. architect) at __STYLE__;
+                      PR_REVIEW_STYLE is the env default, the flag wins
+  --lens              also judge the engine's evidence classes (lens/refuter.txt): tests:, docs:,
+                      version:, shape:, convention: claims. The burden is unchanged.
   --timeout <dur>     per-call ceiling (default $TIMEOUT); a call that hits it is retried like any failure
   -h, --help          this
 
@@ -74,7 +82,7 @@ claim's, are checked once; the duplicates take that claim's verdict.
 
 env: REVIEW_SOUL PR_REVIEW_GEMINI_MODEL PR_REVIEW_REFUTER_FALLBACK PR_REVIEW_REFUTE_TIMEOUT
      PR_REVIEW_JOBS PR_REVIEW_AGY_TIMEOUT (deprecated: the old name of PR_REVIEW_REFUTE_TIMEOUT)
-     OLLAMA_API_KEY
+     PR_REVIEW_STYLE OLLAMA_API_KEY
 USAGE
   exit 1
 }
@@ -95,6 +103,8 @@ while [ $# -gt 0 ]; do
     --cross) CROSS=1 ;;
     --burden) need_value "$@"; BURDEN="$2"; shift ;;
     --doctrine) need_value "$@"; DOCTRINE_ARG="$2"; shift ;;
+    --style) need_value "$@"; [ -n "$2" ] || die "--style needs a value that is not empty"; STYLE="$2"; shift ;;
+    --lens) LENS=1 ;;
     --timeout) need_value "$@"; require_duration --timeout "${2:-}" || exit 1; TIMEOUT="$2"; shift ;;
     -h|--help) usage ;;
     *) die "unknown option: $1" ;;
@@ -142,7 +152,7 @@ AGY_FALLBACK="${PR_REVIEW_REFUTER_FALLBACK-claude-opus-4-6-thinking}"
 agy_chain() { # head-model
   agy_models "$1" "$AGY_FALLBACK" | tr ' ' '\n' | sed 's/^/agy:/' | tr '\n' ' ' | sed 's/ $//'
 }
-GEMINI="${PR_REVIEW_GEMINI_MODEL:-gemini-3.8-flash-high}"
+GEMINI="${PR_REVIEW_GEMINI_MODEL:-gemini-4-hydrogen-high}"
 case "$TRANSPORT" in
   agy)
     MODEL="${MODEL:-$GEMINI}"
@@ -197,9 +207,37 @@ mkdir -p "$WORK/claims" "$WORK/verdicts" "$WORK/exhausted"
 # description, as one unit: a prompt and schema that disagree on the rule get the rule
 # resolved by whichever the model weighs more.
 B="$HERE/burden/$BURDEN"
+# A named style's checklist is inserted at __STYLE__ like the doctrine; the marker is dropped
+# either way, so an omitted style leaves the refuter's prompt byte-identical. Fails closed:
+# an unreadable style file stops the run before any claim is validated, as a missing doctrine
+# would.
+STYLE_TEXT_ARG=()
+if [ -n "$STYLE" ]; then
+  valid_name "$STYLE" || die "invalid style name: --style takes a name matching [a-z0-9][a-z0-9_-]*, resolved inside styles/"
+  # A style is a regular file: a symlink would make the copy below read whatever it points at.
+  ! { [ -L "$HERE/styles/$STYLE.md" ] || { [ -e "$HERE/styles/$STYLE.md" ] && [ ! -f "$HERE/styles/$STYLE.md" ]; }; } \
+    || die "style $STYLE is not a regular file in $HERE/styles/ (a symlink or directory is refused)"
+  [ -r "$HERE/styles/$STYLE.md" ] || die "no readable style at $HERE/styles/$STYLE.md -- --style is a name in $HERE/styles/"
+  # Read from a copy in the work dir: no part of the --style value is ever part of a sed script.
+  # Blank-line-terminated: the marker's line is the only separator the prompt keeps, so an omitted
+  # style leaves the prompt byte-identical and a named one ends on a blank line.
+  { cat "$HERE/styles/$STYLE.md" && echo; } > "$WORK/style.block" || die "cannot read $HERE/styles/$STYLE.md"
+  STYLE_TEXT_ARG=(-e "/__STYLE__/r $WORK/style.block")
+fi
 sed -e "/__INTRO__/r $B/intro.txt" -e "/__INTRO__/d" \
     -e "/__VERDICTS__/r $B/verdicts.txt" -e "/__VERDICTS__/d" \
+    "${STYLE_TEXT_ARG[@]+${STYLE_TEXT_ARG[@]}}" \
+    -e "/__STYLE__/d" \
     "$HERE/refute.prompt" > "$WORK/refute.prompt"
+# --lens: the engine's evidence classes (never the persona's text) go on the __LENS__ line; without
+# it the line is deleted, so the prompt is byte-identical to one that never had the line.
+if [ "$LENS" = 1 ]; then
+  { cat "$HERE/lens/refuter.txt" && echo; } > "$WORK/lens.txt" || die "cannot read $HERE/lens/refuter.txt"
+  sed -i.bak -e "/__LENS__/r $WORK/lens.txt" -e "/__LENS__/d" "$WORK/refute.prompt"
+else
+  sed -i.bak -e "/__LENS__/d" "$WORK/refute.prompt"
+fi
+rm -f "$WORK/refute.prompt.bak"
 # The doctrine was read above; insert it verbatim at __DOCTRINE__. awk (not sed) so an
 # arbitrary rule body cannot be read as a sed command.
 printf '%s\n' "$DOCTRINE_TEXT" > "$WORK/doctrine.md"

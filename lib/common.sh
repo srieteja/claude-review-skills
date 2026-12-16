@@ -13,6 +13,15 @@
 . "$(dirname "${BASH_SOURCE[0]}")/transport-env.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/models.sh"
 
+# ------------------------------------------------------------------------------ names
+# valid_name <value>: a --style name is [a-z0-9][a-z0-9_-]*, nothing else (no slash, dot,
+# whitespace, newline or sed metacharacter), so it can only ever name a file inside styles/.
+valid_name() {
+  # Spelled out: a-z in a bracket range can match capitals in a collating locale.
+  case "$1" in ""|[!abcdefghijklmnopqrstuvwxyz0123456789]*|*[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;; esac
+  return 0
+}
+
 # ------------------------------------------------------------------------------ config
 # config.env holds KEY=VALUE lines (# comments, an optional `export `, optional quotes, a
 # leading ~/ for the home directory). Only

@@ -214,7 +214,7 @@ else
 fi
 [ -n "$BASE_BRANCH" ] && [ "$BASE_BRANCH" != "null" ] || die "#$PR has no $LANE base branch"
 
-# This lane's findings, by lanes.jq's rule -- the one stage 5 picks its lanes with.
+# This lane's findings, by lanes.jq's rule -- the one peer-review picks its lanes with.
 if [ "$MODE" != ship ] && [ "$LANE" != lint ]; then
   FINDINGS="$(jq -c -L "$HERE" --arg lane "$LANE" --arg state "$STATE" \
     'include "lanes"; lane_findings($lane; $state)' "$OUTDIR/merged.json")"

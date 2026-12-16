@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Adversarial multi-model review of a GitHub PR — one or more finders (default Opus 5.5) find defects, a refuter (default Gemini 3.8 Flash) tries to refute each one against the PR-head source, and only what survives is reported. Also writes a plain-language brief of what the PR does, for the reviewer only. Use when the user asks to review a PR, validate review findings, explain what a PR is doing, or says "/pr-review <number>"; pass --sonnet when they ask for a cheaper run. For the uncapped two-finder preset, see /intense-review.
+description: Adversarial multi-model review of a GitHub PR — one or more finders (default Opus 5.5) find defects, a refuter (default Gemini 4 Hydrogen) tries to refute each one against the PR-head source, and only what survives is reported. Also writes a plain-language brief of what the PR does, for the reviewer only. Use when the user asks to review a PR, validate review findings, explain what a PR is doing, or says "/pr-review <number>"; pass --sonnet when they ask for a cheaper run. For the uncapped two-finder preset, see /intense-review.
 ---
 
 # Adversarial PR review
@@ -88,7 +88,7 @@ the ollama fallback above there is no measured recall figure for it, so treat a 
 | env | default | shape |
 |---|---|---|
 | `PR_REVIEW_FINDERS` | the single default finder above | space-separated `transport:model[@effort]`, one per transport (`anthropic`, `ollama`, `agy`) |
-| `PR_REVIEW_REFUTER` | `agy:gemini-3.8-flash-high` | `agy:<model>` or `ollama:<model>` |
+| `PR_REVIEW_REFUTER` | `agy:gemini-4-hydrogen-high` | `agy:<model>` or `ollama:<model>` |
 | `PR_REVIEW_REFUTER_FALLBACK` | `claude-opus-4-6-thinking` | agy only: models tried in order when the refuter's is out of quota (429). `""` pins the refuter. Each verdict records its `.model` |
 | `PR_REVIEW_JOBS` / `PR_REVIEW_STAGE1_JOBS` | `8` validators / `5` slices per transport | stage 2 parallelism / stage 1 parallelism; positive integers, anything else is refused at start-up. Stage 1 starts the largest slice first |
 | `PR_REVIEW_REFUTE_TIMEOUT` | `8m` | one validator call; a positive `N`, `Ns`, `Nm` or `Nh` (`0` is refused: `timeout` reads it as no limit). A call that times out is retried like any failed call. Claims in the same file, within 3 lines of each other, with the same claim text and from the same finder share one verdict |
@@ -119,6 +119,41 @@ Output lands in `~/.reviews/<pr-author>/<repo>/<N>/` — the report as `pr<N>-re
 `merged.json` (findings joined with verdicts) and `meta.json` (the head SHA the line numbers
 were resolved against) so the review is a self-contained record rather than a lone markdown
 file. `PR_REVIEW_DIR` moves the store. Read the report before saying anything about it.
+
+## Styles
+
+`--style <name>` (or `PR_REVIEW_STYLE`) names a checklist in `styles/<name>.md`, inlined into
+every finder and refuter prompt. The first style is `architect`: the maintainers' review
+checklist in `styles/architect.md`. The name must match `[a-z0-9][a-z0-9_-]*` and is resolved only inside `styles/`. It is validated before anything is spent — an invalid or unknown style
+exits 1 and lists the styles that exist — and an omitted `--style` leaves the assembled prompts
+byte-identical. A styled run caches apart from an unstyled one.
+
+A **style is what must hold** — the house checks a finding must answer (no second public path,
+cost per call, type before rename, and the rest of `styles/architect.md`). A **persona is how a
+reviewer reads** — a profile whose `## Reviewer prompt` section shapes the finders' voice and
+evidence habits. They are separate files because they compose and change independently:
+`--style architect` runs with no persona, `--persona <name>-reviewer.md` runs beside any style's
+checklist, and editing a persona can never quietly change the checks that gate a merge.
+
+## Reviewing through a persona
+
+```bash
+PR_REVIEW_FINDERS=ollama:<model> PR_REVIEW_REFUTER=ollama:<model> \
+  ~/.claude/skills/pr-review/pr-review.sh <PR-NUMBER> --no-brief --persona <profile>.md --keep
+```
+
+`--persona <file>` points the finders at a reviewer profile: the file's `## Reviewer prompt`
+section is added to each finder prompt, with engine-owned evidence classes (tests, docs,
+version, shape, convention) put in scope. The brief and the refuter never see the profile text;
+the refuter only gets the classes and judges them with its usual burden. Personas live in
+`~/work/personas/<name>-reviewer.md`, built from a reviewer's history and
+rebuilt daily by an out-of-repo refresh job that lives with `~/work/personas`.
+
+- **Local only.** `--post`, `--inline`, `--yes` and `--findings` are refused, and no fix PR is opened.
+- **Own output and cache.** The report lands in `<store>/<author>/<repo>/<N>/persona-<name>/`, where `<name>` is the file's basename minus `.md`; slices cache apart from neutral ones.
+- **Limits.** The file is at most 256 KiB and the section at most 16 KiB; the profile may not contain the `<<<PERSONA` or `>>>END PERSONA` markers in any letter case, a NUL byte, or a control character other than tab and newline (a file with CRLF line endings is refused).
+- **Ollama.** The persona text leaves for ollama.com with the diff, and the finder runs without GitHub credentials.
+- Refuter accuracy on the lens classes is unmeasured; the report says so.
 
 ## The brief
 
@@ -191,25 +226,18 @@ Two things to actually look at, not just relay:
   those files were never reviewed. Lead with it. A short clean report over partial coverage is the most
   misleading output this pipeline can produce — re-run to fill the gap.
 
-## Auto-fix PRs
+## Findings are held, and the fix pipeline
 
-For trusted authors (`PR_REVIEW_FIX_AUTHORS`, alias `PEER_REVIEW_FIX_AUTHORS`, default none;
-space- or comma-separated, case-insensitive, empty for none), a confirmed finding goes one step
-further than a report: a companion PR with the fix, against that author's own branch.
+A `/pr-review` or `/intense-review` run reports and holds its findings: it never fixes and never
+opens anything. The report, `merged.json` (with `meta.json`'s head SHA, which every line anchor
+resolves against) and `inline.json` where written, in the store directory, are the record. A fix
+belongs to `/peer-review` (its prepare/ship surface, which freezes the pick for a human before
+anything goes public; see `peer-review/SKILL.md`) or to hand work. A CONFIRMED finding is a claim to
+verify, not a patch to land.
 
-- **`/pr-review` and `/intense-review`: stage 5, automatic.** After the report (and stage 4,
-  if `--post`), `autofix.sh` runs one-shot once per lane with something to fix (`lanes.jq`):
-  `stacked` for what the PR introduced, `trunk` for what was already on its base (everything,
-  once merged), and `lint` too with `AUTOFIX_LINT=1`. Each lane's lines come out as
-  `LANE=<lane> STATUS=…`. The one-shot run self-gates before opening: `pr_gate.py lint`,
-  `review`, then `check` on the commit it pushes, from a stable gate tree, and refuses the PR on
-  the first non-zero (as ship does). `--no-fix` skips it; so does `--sha`, which reviews a pinned commit
-  rather than the head.
-  - `opened:<url>`, `exists:<url>`, `none` or `dropped` in every lane -> exit 0.
-  - **Anything else in any lane -> exit 4** with a `NO fix PR` warning: the head moved
-    (`stale`), a guard refused, or the test gate went red. The report still stands; re-run, or fix by hand.
-- **`/peer-review`: its own decision.** It passes `--no-fix` to its engine and runs
-  `autofix.sh` in prepare mode, so the fix is frozen for a human; `--ship` opens it.
+- **`/peer-review`: its own decision.** It runs `autofix.sh` in prepare mode, so the fix is frozen
+  for a human; `--ship` opens it. `PR_REVIEW_FIX_AUTHORS` (alias `PEER_REVIEW_FIX_AUTHORS`, default
+  none) decides whether it prepares a fix at all.
 
 `autofix.sh <pr-number> <sha> <repo-dir> <outdir>` does the work:
 
@@ -272,7 +300,7 @@ Guard, implementer, test-gate, push and `pr create` failures, and a fix branch t
 
 | env | effect |
 |---|---|
-| *(unset)* | one shot: implement, test, then self-gate (`pr_gate.py lint` -> `review` -> `check`) on a stable gate tree and push/open from that commit. `/pr-review`'s stage 5 uses this. |
+| *(unset)* | one shot: implement, test, then self-gate (`pr_gate.py lint` -> `review` -> `check`) on a stable gate tree and push/open from that commit. Run by hand; no review engine calls it. |
 | `AUTOFIX_MODE=prepare AUTOFIX_FROZEN=<dir>` | implement and gate, then freeze `fix.patch`, `title`, `body.md`, `sha` and the gate tree (`gatetree`, `gatesha`) into `<dir>`, and print the GATE brief. The gate tree is a stable clone under `$HOME/work/.gate-tree`, kept so the check can be re-run. Nothing is pushed. |
 | `AUTOFIX_MODE=ship AUTOFIX_FROZEN=<dir>` | re-apply the frozen patch (claude is not re-run), re-gate unless the patch and base fingerprint is unchanged since prepare's passing gate (the lint lane always re-gates), verify the gate tree is the frozen patch's tree, require `pr_gate.py check` to pass on its commit, then push that exact commit and open with the frozen title and body. Edits to `body.md` are what gets posted. A blank `title`, a vanished gate tree or a failed check is refused before anything is pushed. |
 | `AUTOFIX_GATE_TREE_DIR` | where autofix materialises the gate tree (default `$HOME/work/.gate-tree`); it must resolve under the gate root (`PR_GATE_ROOT`, default `$HOME/work`), since stamps bind to the path. An empty, `/`, or out-of-root dir is refused before anything is deleted. |
@@ -304,9 +332,9 @@ AUTOFIX_DRY_RUN=1 ~/.claude/skills/pr-review/autofix.sh <N> <sha> <repo-dir> ~/.
 | 0 | `gh pr view`, `gh pr diff` | no |
 | report | `gh repo view`; `inline.py` runs `gh api repos/…/pulls/N/files` every run | no |
 | 4 | `gh api …/reviews` (`--inline`) or `gh pr comment` | **only with `--post`**, and it asks first unless `--yes` |
-| 5 (autofix) | `git push`, `gh pr create`, `gh pr edit --add-reviewer` | **only for authors in `PR_REVIEW_FIX_AUTHORS`** (empty by default); `--no-fix` skips it |
 
-Without `--post`, and with `PR_REVIEW_FIX_AUTHORS` empty or `--no-fix`, a run only reads.
+A pr-review run only reads. Nothing is pushed, opened or edited, and nothing is posted unless
+`--post`; the findings are held (see above).
 
 ### Posting a report
 
@@ -359,7 +387,7 @@ the branch moves.
 | `stage 1: no findings.json was written` | Opus answered in prose instead of writing the file. Rerun; if it repeats, `~/.claude/skills/pr-review/review.prompt` needs tightening. |
 | Everything CONFIRMED | The refutation prompt has stopped discriminating. Re-run the T1b fixture (a fabricated mechanism on a real line) before trusting any output. |
 | Everything REFUTED | Usually a tree mismatch — check the head SHA in the report matches the PR. |
-| `ERROR` verdicts | Read `$WORK/claims/<id>.err.<attempt>` in the kept work dir. A validator timeout (default 8m, retried like any failure): raise `PR_REVIEW_REFUTE_TIMEOUT`, or pick a faster refuter tier (`agy:gemini-3.8-flash-medium` is the faster tier; changing the configured refuter is the owner's call). |
+| `ERROR` verdicts | Read `$WORK/claims/<id>.err.<attempt>` in the kept work dir. A validator timeout (default 8m, retried like any failure): raise `PR_REVIEW_REFUTE_TIMEOUT`, or pick a faster refuter tier (`agy:gemini-4-hydrogen-medium` is the faster tier; changing the configured refuter is the owner's call). |
 | `one finder per transport` | `PR_REVIEW_FINDERS` names a transport twice. Finder ids are tagged by transport, so two finders on one transport would collide. |
 | Many `UNVERIFIABLE` | Evidence burden only. The refuter could neither confirm nor disprove — often a mechanism through a dependency or server. Read each reason; they are unchecked claims, not confirmed ones. |
 
