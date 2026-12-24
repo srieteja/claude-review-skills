@@ -17,7 +17,7 @@ rules. Read `~/.claude/skills/pr-review/SKILL.md` for everything not covered her
 | burden | **evidence**: REFUTED needs quoted counter-evidence; an unresolved claim stays in as UNVERIFIABLE | **strict**: an unconfirmed claim counts as refuted |
 | dollar cap | **none** | $8.00 per slice |
 | per-slice ceiling | `PR_REVIEW_S1_TIMEOUT`, default **60m** | 25m |
-| stage-1 parallelism | 4 | 3 |
+| stage-1 parallelism | 4 slices per transport | 5 slices per transport |
 | report store | `~/.reviews/_intense/<author>/<repo>/<N>/` | `~/.reviews/<author>/<repo>/<N>/` |
 
 The two stores are separate, so an intense run never overwrites a default review of the same PR.

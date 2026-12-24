@@ -55,7 +55,7 @@
 #
 # env (or the config file, see lib/common.sh; the environment wins):
 #      PR_REVIEW_FIX_AUTHORS, alias PEER_REVIEW_FIX_AUTHORS (default none; space- or comma-separated)
-#      OLLAMA_API_KEY (no key, no probe: the regular review runs)
+#      OLLAMA_API_KEY (intense asked for with an ollama refuter and no key: the run fails)
 #      PR_REVIEW_INTENSE_REFUTER (the model probed)
 #      PR_REVIEW_DIR (default ~/.reviews), PR_REVIEW_INTENSE_DIR (default <PR_REVIEW_DIR>/_intense)
 #      PEER_REVIEW_ENGINE=regular|intense (default regular; --intense on the command line is the same as intense)
