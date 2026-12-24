@@ -1,13 +1,12 @@
 ---
 name: intense-review
-description: Adversarial review of a GitHub PR. Opus 5.5 at medium effort and Gemini 4 Hydrogen (high) review the PR in parallel, then glm-5.3-flash over ollama tries to refute every finding under an evidence burden. There is no dollar cap. Use when the user says "/intense-review <number>" or asks for the deepest or most thorough review of a PR.
+description: Adversarial GitHub PR review with no dollar cap — Opus 5.5 and Gemini 4 Hydrogen find in parallel, glm-5.3-flash over ollama tries to refute every finding under an evidence burden. Use when the user says "/intense-review <number>" or asks for the deepest or most thorough review of a PR.
 ---
 
 # Intense PR review
 
-A thin preset over `~/.claude/skills/pr-review/pr-review.sh`. It uses the same stages, cache, report
-format and posting rules. Read `~/.claude/skills/pr-review/SKILL.md` for everything that isn't
-covered here.
+A preset over `~/.claude/skills/pr-review/pr-review.sh`: same stages, cache, report format and posting
+rules. Read `~/.claude/skills/pr-review/SKILL.md` for everything not covered here.
 
 ## What it runs
 
@@ -29,16 +28,16 @@ The two stores are separate, so an intense run never overwrites a default review
 ~/.claude/skills/intense-review/intense-review.sh <PR-NUMBER> --keep
 ```
 
-- **Launch in the background** (Claude Code: `run_in_background: true`), then poll the log. Each slice runs once per finder (one per transport), and a slice may run up to `PR_REVIEW_S1_TIMEOUT` (60m here), so a run can take most of an hour.
-- **Run from inside the repo under review.** `ROOT` comes from cwd.
+- **Launch in the background** (Claude Code: `run_in_background: true`), then poll the log; a run can take most of an hour.
+- **Run from inside the repo under review.**
 - **Wants `OLLAMA_API_KEY`** for its glm refuter: put it in `~/.config/review-skills/config.env` (mode 600), which every entry point reads. Without it a refuter of another reachable family is used.
 - **Any `pr-review.sh` option passes through:** `--no-cache`, `--sha`, `--findings`, `--post`, `--inline`.
 - **`--persona <file>`** (local-only reviewer lens) passes through too; see pr-review's "Reviewing through a persona".
-- **The findings are held:** a CONFIRMED finding is reported, never fixed. The report, `merged.json` and `inline.json` are the record; a fix is `/peer-review`'s decision or hand work.
+- **The findings are held:** reported, never fixed (see pr-review's fix-pipeline section).
 
 ## Before you run it, tell the user
 
-- **Cost is uncapped.** The timeout is the only ceiling. It applies per slice, per finder. A large PR means many slices × 2 finders, both running at medium effort.
+- **Cost is uncapped.** The only ceiling is the timeout, per slice per finder; a large PR means many slices × 2 finders.
 - **Egress.** Every claim, plus every source file the refuter opens, is sent to ollama.com.
   - The refuter is limited to `Read`, but `Read` can still open absolute paths outside the review tree.
   - So a PR that injects instructions into it could make it read local files, such as `config.env` or SSH keys.
@@ -49,13 +48,10 @@ The two stores are separate, so an intense run never overwrites a default review
 - **Finding ids carry the finder**, e.g. `anthropic.c01-F1` or `agy.c03-F2`.
   - When both finders flagged the same spot, the finding lists the other finder's id under **Also reported as**.
   - That is the strongest signal in the report.
-- **UNVERIFIABLE lands in the disputed bucket and stays in the report.** It is the cost of the evidence burden:
-  - Stage 2 no longer silently drops a real bug it couldn't trace.
-  - It also lets through claims nobody could check.
-  - Read the refuter's reason, which says what it could not establish.
+- **UNVERIFIABLE lands in the disputed bucket and stays in the report:** real bugs the refuter couldn't trace and claims nobody could check. Read its reason for what it could not establish.
 - **Treat Gemini findings against their cited line with suspicion.**
-  - Across repeated runs, agy sometimes resolves paths against the live working tree instead of the PR head (`~/.claude/skills/pr-review/FINDING-agy-ignores-tree.md`).
-  - The glm refuter runs through `claude -p`, which honours cwd, so it checks each claim against the pinned tree.
+  - agy sometimes resolves paths against the live working tree instead of the PR head (`~/.claude/skills/pr-review/FINDING-agy-ignores-tree.md`).
+  - The glm refuter checks each claim against the pinned tree.
 - **ERROR verdicts, gap banners and refuted findings** get the same handling as in `/pr-review`.
 
 ## Overrides
@@ -81,5 +77,5 @@ PR_REVIEW_REFUTER=ollama:glm-5.3-flash PR_REVIEW_BURDEN=evidence ~/.claude/skill
 
 ## Posting
 
-Posting follows the same rules as `/pr-review`: never unprompted, and ask every time. The report is at
+As `/pr-review`: never unprompted, ask every time. The report is at
 `~/.reviews/_intense/<author>/<repo>/<N>/pr<N>-review.md`.
