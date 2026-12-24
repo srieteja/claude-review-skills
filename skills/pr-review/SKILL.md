@@ -151,7 +151,7 @@ stdout is the protocol; progress goes to stderr:
 | `STATUS=dropped` | trunk lane: nothing to fix on trunk, the defect is the PR's own | 0 |
 | `STATUS=stale` | stacked lane: head moved since the review (a watcher marks that head seen, so it reviews the new one) | 1 |
 | `STATUS=retarget` | stacked lane, ship: the PR merged after prepare; re-run for the trunk lane | 1 |
-| `STATUS=deferred` + `RESUME_AT=<epoch>` | no implementer succeeded and at least one is rate-limited; re-run from then | 75 |
+| `STATUS=deferred` + `RESUME_AT=<epoch>` | every implementer tried was rate-limited, refused (401/402/403) or skipped, at least one rate-limited (any other failure exits 1); re-run from then | 75 |
 | `REVIEWER=requested\|skipped\|failed:<login>` | after `opened`, when `AUTOFIX_REVIEWER` is set | 0 even if `failed` |
 | `IMPLEMENTER=<model>\|dart fix\|unknown` | before `prepared`/`opened`: who wrote the patch (ship: the one frozen at prepare, `unknown` if not recorded) | — |
 
