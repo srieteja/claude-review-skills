@@ -44,15 +44,15 @@
 # AUTOFIX_IMPLEMENTERS (default "claude ollama") is tried in order: one its account rate-limits
 # (429, quota) or refuses (401/402/403) hands the task to the next; ollama needs OLLAMA_API_KEY
 # and takes AUTOFIX_OLLAMA_MODEL (default glm-5.3), and the task and code go to ollama.com. When
-# none succeeds and at least one was limited, it prints STATUS=deferred and RESUME_AT=<epoch>
-# and exits 75 -- never a failure.
+# every one tried was limited, refused or skipped, and at least one was limited, it prints
+# STATUS=deferred and RESUME_AT=<epoch> and exits 75. Any other failure exits 1.
 #
 # stdout carries only these lines; progress goes to stderr:
 #   STATUS=none | exists:<url> | stale | retarget | dropped | deferred | prepared | opened:<url>
 #     none:     nothing for this lane -- no finding of its, or for lint no issue at its level
 #     retarget: a stacked lane whose PR merged after prepare -- re-run for the trunk lane
 #     dropped:  the trunk implementer found nothing to fix there -- the defect is the PR's
-#     deferred: the implementer is rate-limited -- RESUME_AT=<epoch> follows
+#     deferred: see exit 75 -- RESUME_AT=<epoch> follows
 #   REVIEWER=requested:<login> | skipped:<login> | failed:<login>
 #   IMPLEMENTER=<model>      the model that wrote the patch (ship: the one frozen at prepare),
 #                            or `dart fix` when lint needed no model
@@ -61,7 +61,8 @@
 # exit 1  a confirmed finding exists but nothing was opened or prepared (guard, stale head,
 #         retarget, implementer, test gate, a fix branch already on origin with other content, or a
 #         failed push or `pr create` -- a re-run ship resumes its pushed branch, see below)
-# exit 75 deferred -- no implementer succeeded and at least one was rate-limited
+# exit 75 deferred -- every implementer tried was rate-limited, refused (401/402/403) or skipped,
+#         and at least one was rate-limited
 #
 # Targets bash 3.2 (macOS system bash): no mapfile, no assoc arrays.
 set -euo pipefail
@@ -557,8 +558,8 @@ else
     # under `dart test`: the untrusted-code risk the gate already carries. --setting-sources ""
     # keeps your settings' broader permissions, hooks and CLAUDE.md out of an unattended run.
     # An implementer the account refuses is skipped, not failed: the next one gets the same task
-    # on a fresh tree. Only when every one is limited or unavailable is the run deferred (75),
-    # to the earliest reset. Any other failure is the PR's and exits 1 as before.
+    # on a fresh tree. When every one is limited or unavailable and at least one is limited, the
+    # run is deferred (75) to the earliest reset. Any other failure is the PR's and exits 1.
     IMPLEMENTER=""; DEFER_AT=""; DEFER_WHY=""; AUTH_FAIL=""
     for impl in $IMPLEMENTERS; do
       case "$impl" in
