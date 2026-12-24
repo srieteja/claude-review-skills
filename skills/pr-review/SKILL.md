@@ -45,8 +45,8 @@ PR_REVIEW_TRANSPORT=ollama PR_REVIEW_S1_MODEL=glm-5.3-flash \
 | env | default | shape |
 |---|---|---|
 | `PR_REVIEW_FINDERS` | the single default finder above | space-separated `transport:model[@effort]`, one per transport (`anthropic`, `ollama`, `agy`); `agy` takes no `@effort` |
-| `PR_REVIEW_REFUTER` | `agy:gemini-4-hydrogen-high` | `agy:<model>` or `ollama:<model>` |
-| `PR_REVIEW_REFUTER_FALLBACK` | `claude-opus-4-6-thinking` | agy only: tried in order when the refuter's model is out of quota (429). `""` pins the refuter. Each verdict records its `.model` |
+| `PR_REVIEW_REFUTER` | best reachable of another family, `agy:gemini-4-hydrogen-high` first | `agy:<model>`, `anthropic:<model>` or `ollama:<model>`. An `anthropic` or `ollama` refuter, also as a link of the default chain, needs `timeout` or `gtimeout` |
+| `PR_REVIEW_REFUTER_FALLBACK` | unset. With no `PR_REVIEW_REFUTER` / `PR_REVIEW_GEMINI_MODEL` pin: a chain of the picked refuter, then the other reachable `regular` refuters in `lib/models.tsv` (can reach ollama.com). Pinned agy refuter, standalone `refute` or `/intense-review`: `claude-opus-4-6-thinking` | when set: agy models tried in order on quota (429), and no chain; `""` pins the refuter. `anthropic` and `ollama` chain links also move on at 401/402/403. `PR_REVIEW_REFUTER_CHAIN` (`transport:model[@effort]` list) overrides both. Each verdict records its `.model` |
 | `PR_REVIEW_JOBS` / `PR_REVIEW_STAGE1_JOBS` | `8` validators / `5` slices per transport | positive integers, anything else refused at start-up |
 | `PR_REVIEW_REFUTE_TIMEOUT` | `8m` | one validator call; positive `N`, `Ns`, `Nm`, `Nh` (`0` refused). A timed-out call is retried like any failure |
 | `PR_REVIEW_AGY_TIMEOUT` | unset | deprecated name of `PR_REVIEW_REFUTE_TIMEOUT`, used when that is unset |
@@ -90,12 +90,14 @@ Stage 2 alone, for findings that already exist (hand-written, someone else's rep
 
 ```bash
 ~/.claude/skills/pr-review/refute --findings f.json --tree <dir> --root <repo> --work <dir> \
-  [--transport agy|ollama] [--model <id>] [--burden strict|evidence]
+  [--transport agy|anthropic|ollama] [--model <id>] [--burden strict|evidence]
 ```
 
 - `--root` is required: the repo it guards. agy does not reliably stay inside the tree (`FINDING-agy-ignores-tree.md`).
 - Exit 3: every claim has a verdict (still good), but scratch was quarantined into `<work>/escaped`.
 - **The quarantine moves any new untracked file in `--root`, whoever wrote it, and `<work>` is deleted at the end of the run** — don't run stage 2 while another session is writing into the repo (DESIGN.md, Open issues).
+- `--transport anthropic --model <id>`: `claude -p` on your Claude login, read-only, at most `medium` effort. `anthropic` and `ollama` refuters need `timeout` or `gtimeout`.
+- Exit 1: refused (bad input, missing prerequisite), or a tracked file in `--root` changed during the run, whoever changed it; then nothing is moved or reverted. `pr-review.sh` stops at stage 2.
 - Never fewer verdicts than claims: a validator that failed twice yields `ERROR`, an unchecked claim, not a passing one.
 
 ## Report back
@@ -128,6 +130,7 @@ Look at these, don't just relay them:
 5. `claude -p` implements all confirmed findings unattended in a throwaway clone at the SHA with no `origin` (only a patch comes back): tools `Read Edit Write Glob Grep` plus `flutter`/`dart` `test` and `pub get` and `dart analyze`; your settings, hooks and MCP stay out. It fails closed: a non-zero exit, an `is_error` result (budget or turn cap) or no change means no PR.
    - `AUTOFIX_MODEL` (default `claude-opus-5-5`), `AUTOFIX_EFFORT` (default `medium`; never above it), `AUTOFIX_BUDGET` (USD, default `8.00`, `none` uncaps), `AUTOFIX_CLAUDE` (binary). The model prints as `IMPLEMENTER=`.
    - `AUTOFIX_STANDARDS` files are inlined into its task (default `SE.md` and `SECURITY.md` under `$HOME/work`; a missing one is skipped with a warning).
+   - `AUTOFIX_IMPLEMENTERS` (default `claude ollama`) is tried in order. **A `claude` that is rate-limited (429, usage limit) or refused (401/402/403) hands the task (standards files included) and code to ollama.com** if `OLLAMA_API_KEY` is set (`AUTOFIX_OLLAMA_MODEL`, default `glm-5.3`; shows as `IMPLEMENTER=ollama:<model>`). To prevent it, set `AUTOFIX_IMPLEMENTERS=claude` in the environment (the config file can supply the key but not this).
 6. **Gate** on a fresh worktree at the SHA. Any failure, or an unclean apply, means no PR.
    - Refused: anything under `.github/`; a file outside every `pubspec.yaml` package; Dart code, `pubspec*.yaml` or `analysis_options.yaml` in a package without `test/` (its docs pass ungated; a docs-only patch gates nothing and says so).
    - A rename counts as both paths: the package a file leaves is gated too, and a workflow can't leave `.github/` by renaming.
@@ -148,6 +151,7 @@ stdout is the protocol; progress goes to stderr:
 | `STATUS=dropped` | trunk lane: nothing to fix on trunk, the defect is the PR's own | 0 |
 | `STATUS=stale` | stacked lane: head moved since the review (a watcher marks that head seen, so it reviews the new one) | 1 |
 | `STATUS=retarget` | stacked lane, ship: the PR merged after prepare; re-run for the trunk lane | 1 |
+| `STATUS=deferred` + `RESUME_AT=<epoch>` | no implementer succeeded and at least one is rate-limited; re-run from then | 75 |
 | `REVIEWER=requested\|skipped\|failed:<login>` | after `opened`, when `AUTOFIX_REVIEWER` is set | 0 even if `failed` |
 | `IMPLEMENTER=<model>\|dart fix\|unknown` | before `prepared`/`opened`: who wrote the patch (ship: the one frozen at prepare, `unknown` if not recorded) | — |
 
@@ -221,6 +225,7 @@ Never move a line number silently, and `ERROR` never goes inline. The event is `
 
 | Symptom | Cause and action |
 |---|---|
+| `STATUS=deferred`, `RESUME_AT=<epoch>`, exit 75 | a stage-1 finder hit an account limit; no report. Re-run from `RESUME_AT` (finished slices are cached): the reset plus 60s, else now + `AUTOFIX_DEFER_FALLBACK` seconds (default 18000) |
 | `stage 1: every slice failed` | usually a rate limit (look for 429 in `$WORK/chunks/*.json`); re-run later, cached slices are not re-paid |
 | One slice `FAILED` | its files went unreviewed; re-run to retry it |
 | `stage 1: no findings.json was written` | the model answered in prose; re-run, and if it repeats `review.prompt` needs tightening |

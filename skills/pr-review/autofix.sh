@@ -42,15 +42,17 @@
 # AUTOFIX_MODEL (default claude-opus-5-5), AUTOFIX_EFFORT (default medium, never above) and AUTOFIX_BUDGET
 # (USD, default 8.00, `none` uncaps) pick the implementer's run; AUTOFIX_CLAUDE swaps its binary.
 # AUTOFIX_IMPLEMENTERS (default "claude ollama") is tried in order: one its account rate-limits
-# (429, quota) hands the task to the next; ollama needs OLLAMA_API_KEY and AUTOFIX_OLLAMA_MODEL
-# (default glm-5.3), and the task and code go to ollama.com. Only when all are limited does it
-# print STATUS=deferred and RESUME_AT=<epoch> and exit 75 -- never a failure.
+# (429, quota) or refuses (401/402/403) hands the task to the next; ollama needs OLLAMA_API_KEY
+# and takes AUTOFIX_OLLAMA_MODEL (default glm-5.3), and the task and code go to ollama.com. When
+# none succeeds and at least one was limited, it prints STATUS=deferred and RESUME_AT=<epoch>
+# and exits 75 -- never a failure.
 #
 # stdout carries only these lines; progress goes to stderr:
-#   STATUS=none | exists:<url> | stale | retarget | dropped | prepared | opened:<url>
+#   STATUS=none | exists:<url> | stale | retarget | dropped | deferred | prepared | opened:<url>
 #     none:     nothing for this lane -- no finding of its, or for lint no issue at its level
 #     retarget: a stacked lane whose PR merged after prepare -- re-run for the trunk lane
 #     dropped:  the trunk implementer found nothing to fix there -- the defect is the PR's
+#     deferred: the implementer is rate-limited -- RESUME_AT=<epoch> follows
 #   REVIEWER=requested:<login> | skipped:<login> | failed:<login>
 #   IMPLEMENTER=<model>      the model that wrote the patch (ship: the one frozen at prepare),
 #                            or `dart fix` when lint needed no model
@@ -59,6 +61,7 @@
 # exit 1  a confirmed finding exists but nothing was opened or prepared (guard, stale head,
 #         retarget, implementer, test gate, a fix branch already on origin with other content, or a
 #         failed push or `pr create` -- a re-run ship resumes its pushed branch, see below)
+# exit 75 deferred -- no implementer succeeded and at least one was rate-limited
 #
 # Targets bash 3.2 (macOS system bash): no mapfile, no assoc arrays.
 set -euo pipefail
