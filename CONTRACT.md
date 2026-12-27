@@ -10,10 +10,11 @@ This is what a program built on top of these skills can rely on: a scheduler tha
 |---|---|---|
 | `peer-review.sh <N>` | a clone of the PR's repo | Prepare: review, decide, freeze. Nothing is posted. |
 | `peer-review.sh <N> --ship` | the same clone | Post exactly what was frozen, after re-checking the PR head. |
-| `peer-review.sh <N> --decide <approve\|request-changes\|fix> [--body-file <f>]` | the same clone | Re-freeze a different decision without a new review. |
+| `peer-review.sh <N> --decide <approve\|request-changes\|fix> [--body-file <f>]` | the same clone | Re-freeze a different decision without a new review. After `STATUS=unknown`, or for an approval a lesson made, the same decision without `--body-file` keeps what was frozen and counts as chosen by hand; `decision/why` then says so if a lesson had made it. |
 | `pr-review.sh <N> [flags]` | the same clone | The regular review on its own (see its `SKILL.md`). |
-| `review_learn.py <profile\|stats\|distill>` | anywhere | The learned reviewer profile, as JSON on stdout. |
-| `review_learn.py daily --since <ts>` | anywhere | Distill the human ship events since `<ts>`; writes `learn/daily/<date>.md` and prints the result as JSON. |
+| `review_learn.py sync` | anywhere | Fetch the owner's GitHub reviews of the PRs this engine decided on. Reads GitHub, never writes to it; always exits 0, and prints nothing unless it could not, then one line on stderr. |
+| `review_learn.py lessons` | anywhere | What those reviews taught, as JSON on stdout. Exit 1, with one line on stderr naming the file, when `choices.json` is damaged or `config.env` can't be read. |
+| `review_learn.py with-lesson <id> <seconds> -- <command>` | anywhere | Run a command only if that lesson is on, and keep it on until the command ends. Its stdout passes through. Exit 0: it worked; 1: it failed; 2: bad arguments, such as an unknown lesson, and nothing ran; 3: the lesson is off and nothing ran; 4: whether it is on can't be read and nothing ran; 124: ended by the time limit, an interrupt or another signal, or lost after it started, so it may or may not have done its work. Ship posts a lesson's approval through it. |
 
 ## Output
 
@@ -21,12 +22,22 @@ This is what a program built on top of these skills can rely on: a scheduler tha
 
 - Prepare prints `ENGINE=`, then `STATUS=prepared` and `DECISION=`, plus a `LANE= STATUS=` line for each fix lane it prepared.
 - Ship prints one bare `STATUS=` line for an approve or request-changes, or one `LANE= STATUS=` line per lane for a fix.
+- `STATUS=lesson-off` at ship (exit 1): a lesson made this decision an approval and has been turned off since. Nothing was posted, and a retry says the same until someone picks a decision with `--decide`.
+- `STATUS=lesson-unreadable` at ship (exit 1): whether that lesson is still on can't be read, for example because `choices.json` is damaged. Nothing was posted. The reason is on stderr and in the learning state's `errors.log`. A retry posts once it can be read and the lesson is on; `--decide` works too.
+- `STATUS=unknown` at ship (exit 1): the post failed or was interrupted, or, for an approval a lesson made, got no answer within `PEER_REVIEW_POST_TIMEOUT` seconds (default 60), so it may or may not be on the PR. `decision/unknown` marks it, and a retry posts nothing and says the same. Look at the PR; if the review isn't there, `--decide` (or a new review) clears the mark and a new ship posts.
 - Exit 0 means it settled. Exit 1 means it was refused (`stale`) or failed.
 - Exit 75 (EX_TEMPFAIL) means a model account is rate-limited -- every fix implementer, or the stage-1 finders (pr-review.sh prints the same two lines, which peer-review passes through): prepare prints `STATUS=deferred` and `RESUME_AT=<epoch>` (when the limit lifts), with no `DECISION=` and nothing frozen. It is neither a failure nor a settled review: a wrapper posts nothing, records no failure, and retries after `RESUME_AT`.
 
 ## Store
 
-Each review lives in `<store>/<author>/<repo>/<N>/`. The store is `$PR_REVIEW_INTENSE_DIR` for the intense engine and `$PR_REVIEW_DIR` for the regular one; `ENGINE=` says which. The stacked lane freezes into `autofix/` itself, and every other lane into `autofix/<lane>/`. `decision/posted` is the decision's public URL, and `decision/posted.<lane>` is each lane's fix PR.
+Each review lives in `<store>/<author>/<repo>/<N>/`. The store is `$PR_REVIEW_INTENSE_DIR` for the intense engine and `$PR_REVIEW_DIR` for the regular one; `ENGINE=` says which. The stacked lane freezes into `autofix/` itself, and every other lane into `autofix/<lane>/`. `decision/posted` is the decision's public URL, and `decision/posted.<lane>` is each lane's fix PR. `decision/lesson.json` (`{id, base, support, against}`) is there only when a lesson turned a request-changes into this approval; `support` and `against` are counts. `decision/proposed` is what the prepare decided, whatever `--decide` chose since; it is not written with learning off. `decision/introduced.json` is the confirmed findings the PR introduced, and `decision/outgoing.json` the review as it was sent.
+
+## Learning state
+
+It lives in `learn_dir()`: `PR_REVIEW_LEARN_DIR`, else `$PR_REVIEW_STATE/learn`, else `~/.local/state/pr-review/learn`. `review_learn` takes these, `PR_REVIEW_LEARN` and the store directories from the environment, else from `config.env`, which it reads once per process.
+
+- `lessons()` returns one object per lesson, `low` then `medium`: `id`, `says`, `support` and `against` (lists of `{key, url}`, one per PR), `net`, `needed`, `off` (turned off by the owner) and `on`. With `PR_REVIEW_LEARN=off` every `on` is false.
+- `events.jsonl` has one object per line. A `prepare` event carries `kind`, `ts`, `key` (`<repo>#<N>`), `url`, `sha`, `base` (the decision without a lesson), `final`, `lesson` (its id, or null) and `severity` (the highest introduced one, or null). A `ship` event carries `kind`, `ts`, `key`, `sha`, `url`, `human`, `proposed`, `shipped` and `lesson`.
 
 ## Items
 
@@ -56,6 +67,8 @@ file    decision/sha
 file    decision/why
 file    decision/body.md
 file    decision/review.json
+file    decision/introduced.json
+file    decision/outgoing.json
 file    decision/posted
 file    decision/posted.stacked
 file    decision/stale
@@ -70,6 +83,16 @@ pinned  skills/peer-review/offline-test.sh  /running"
 pinned  skills/peer-review/offline-test.sh  STATUS=deferred
 pinned  skills/peer-review/offline-test.sh  RESUME_AT=1793300000
 pinned  skills/peer-review/offline-test.sh  autofix deferred on a rate limit: exits 75
+pinned  skills/peer-review/offline-test.sh  STATUS=lesson-off
+pinned  skills/peer-review/offline-test.sh  STATUS=lesson-unreadable
+pinned  skills/peer-review/offline-test.sh  STATUS=unknown
+pinned  skills/peer-review/offline-test.sh  decision/unknown
+pinned  skills/peer-review/offline-test.sh  decision/lesson.json
+pinned  skills/peer-review/offline-test.sh  decision/proposed
+pinned  skills/peer-review/test_review_learn.py  id says support against net needed off on
+pinned  skills/peer-review/test_review_learn.py  id base support against
+pinned  skills/peer-review/test_review_learn.py  base final key kind lesson severity sha ts url
+pinned  skills/peer-review/test_review_learn.py  human key kind lesson proposed sha shipped ts url
 pinned  skills/pr-review/render-test.sh     survived refutation
 pinned  skills/pr-review/offline-test.sh    -explainer.md
 pinned  skills/pr-review/diagram-test.sh    -diagram.mmd
@@ -79,20 +102,23 @@ env     PR_REVIEW_DIR
 env     PR_REVIEW_INTENSE_DIR
 env     PR_REVIEW_FIX_AUTHORS
 env     PEER_REVIEW_SHIPPER
+env     PEER_REVIEW_POST_TIMEOUT
+env     PR_REVIEW_LEARN
+env     PR_REVIEW_LEARN_DIR
+env     PR_REVIEW_STATE
 env     AUTOFIX_IMPLEMENTERS
 env     AUTOFIX_OLLAMA_MODEL
 env     AUTOFIX_DEFER_FALLBACK
 
 api     learn_dir()
-api     load_profile()
-api     view(profile)
-api     stats(window)
-api     update_rule(rid, text, pinned, target, effect, scope)
-api     delete_rule(rid)
+api     lessons()
+api     set_lesson(lid, on)
+api     override(key)
+api     set_reason(key, reason)
 
-cli     profile
-cli     stats
-cli     distill
+cli     lessons
+cli     sync
+cli     with-lesson
 ```
 
-`PEER_REVIEW_SHIPPER=watch` marks a ship as unattended, so the learning engine does not read it as your preference.
+`PEER_REVIEW_SHIPPER=watch` marks a ship as unattended, so the review it posts is not counted as yours.

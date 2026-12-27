@@ -33,6 +33,7 @@ case "$1 $2" in
       esac
       shift
     done
+    [ -z "${STUB_POST_DO:-}" ] || eval "$STUB_POST_DO"
     [ "${STUB_POST_RC:-0}" = 0 ] || exit "$STUB_POST_RC"
     echo "$STUB_URL" ;;
   *) echo "gh stub: unhandled: $*" >&2; exit 64 ;;
@@ -84,24 +85,9 @@ case "$AUTOFIX_MODE" in
            echo "REVIEWER=requested:$AUTOFIX_REVIEWER" ;;
 esac
 STUB
-# review_learn.py's writer model: echoes the body it was given (same), appends a line
-# (restyle), loses a marker (drop) or fails (fail).
-cat > "$SB/bin/learn-claude" <<'STUB'
-#!/usr/bin/env bash
-echo "$STUB_WRITER" >> "$STUB_LOG/learn-claude"
-[ "$STUB_WRITER" != fail ] || exit 1
-body="$(printf '%s\n' "$2" | awk '/^BODY$/ { p = 0 } p { print } /^<<<BODY$/ { p = 1 }')"
-case "$STUB_WRITER" in
-  restyle) body="$body
-Restyled." ;;
-  drop)    body="$(printf '%s\n' "$body" | grep -vF '`lib/a.dart:3`')" ;;
-esac
-jq -n --arg r "$body" '[{type: "result", result: $r}]'
-STUB
 chmod +x "$SB/bin/"*
 export PATH="$SB/bin:$PATH" PEER_REVIEW_INTENSE="$SB/bin/intense-review.sh" \
-       PEER_REVIEW_REGULAR="$SB/bin/pr-review.sh" PEER_REVIEW_AUTOFIX="$SB/bin/autofix.sh" \
-       PR_REVIEW_LEARN_CLAUDE="$SB/bin/learn-claude" PR_REVIEW_LEARN_SEED="$SB/no-seed.md"
+       PEER_REVIEW_REGULAR="$SB/bin/pr-review.sh" PEER_REVIEW_AUTOFIX="$SB/bin/autofix.sh"
 unset PEER_REVIEW_FIX_AUTHORS PR_REVIEW_INTENSE_REFUTER PR_REVIEW_FINDERS PR_REVIEW_PRESET \
       PR_REVIEW_LEARN PEER_REVIEW_SHIPPER
 export REVIEW_SKILLS_CONFIG="$SB/no-config" PR_REVIEW_FIX_AUTHORS=carol REVIEW_SKILLS_LOCK_DIR="$SB/locks"
@@ -111,6 +97,9 @@ finding() {  # finding <verdict> <claim> [file:line] -- id from the claim's lett
   local at="${3:-lib/a.dart:3}"
   printf '{"id":"anthropic.c01-%s","claim":"%s","file":"%s","line":%s,"mechanism":"reset skips _@x_ and @override","repro":"call reset twice","v":{"verdict":"%s"}}' \
     "${2//[^A-Za-z0-9]/}" "$2" "${at%:*}" "${at##*:}" "$1"
+}
+rated() {  # rated <severity> <security> <claim> [file:line] -- a confirmed one with both fields
+  finding CONFIRMED "$3" "${4:-lib/a.dart:3}" | jq -c --arg s "$1" --argjson x "$2" '.severity = $s | .security = $x'
 }
 pre() { finding "$@" | jq -c '.route = "pre-existing"'; }   # pre <finding args> -- already on the base
 merged() { printf '[%s]' "$(IFS=,; echo "$*")" > "$C/merged.json"; echo "$C/merged.json"; }
@@ -128,7 +117,7 @@ setup() {
          STUB_REVIEW=clean STUB_REPORT_EXTRA="" STUB_ENGINE_RC=0 STUB_ENGINE_OUT="" STUB_AUTOFIX_RC=0 STUB_AUTOFIX_OUT="" \
          STUB_CURL_RC=0 STUB_CURL_CODE=200 STUB_POST_RC=0 STUB_FILES_RC=0 STUB_AUTOFIX_ERR="" \
          STUB_FILES='[[{"filename":"lib/a.dart","patch":"@@ -1,2 +1,10 @@\n+x"}]]' \
-         PR_REVIEW_LEARN_DIR="$C/learn" STUB_WRITER=same PEER_REVIEW_ENGINE=intense
+         PR_REVIEW_LEARN_DIR="$C/learn" PEER_REVIEW_ENGINE=intense
   unset STUB_AUTOFIX_OUT_stacked STUB_AUTOFIX_RC_stacked STUB_AUTOFIX_OUT_trunk STUB_AUTOFIX_RC_trunk \
         STUB_AUTOFIX_OUT_lint STUB_AUTOFIX_RC_lint AUTOFIX_LINT
 
@@ -148,7 +137,16 @@ decided() { [ "$(cat "$1/decision/decision")" = "$2" ]; }
 why()     { [ "$(cat "$1/decision/why")" = "$2" ]; }
 payload() { jq -e "$1" "$C/log/posted-input"; }            # payload <jq test> -- the review ship posted
 event()   { jq -se "$1" "$C/learn/events.jsonl"; }         # event <jq test> -- over every learn event
-learned() { jq -e "$1" "$INT/decision/learn.json"; }
+lesson()  { jq -e "$1" "$INT/decision/lesson.json"; }
+taught() {  # taught <severity> <for> [against] -- that many PRs where the owner approved over a request-changes, or didn't
+  mkdir -p "$C/learn"
+  jq -nc --arg s "$1" --argjson n "$(($2 + ${3:-0}))" 'range($n) | "https://github.com/acme/widgets/pull/\(100 + .)" as $u
+    | {kind: "prepare", ts: "2026-12-01T00:00:00Z", key: "widgets#\(100 + .)", url: $u, sha: "aa", base: "request-changes", severity: $s}' \
+    > "$C/learn/events.jsonl"
+  jq -n --argjson f "$2" --argjson n "$(($2 + ${3:-0}))" '[range($n) | {key: "widgets#\(100 + .)", value: {state: "OPEN", reviews: [
+    {state: (if . < $f then "APPROVED" else "CHANGES_REQUESTED" end), at: "2026-12-02T00:00:00Z", sha: "aa", url: "u"}]}}] | from_entries' \
+    > "$C/learn/reviews.json"
+}
 
 echo "engine: regular by default; intense (asked for) probes ollama and fails if it is not ready"
 setup; run 7 --no-cache
@@ -426,7 +424,19 @@ check "merged since the review: refused"           rc_is 1
 check "  posts nothing"                            [ "$(posts)" = 0 ]
 setup; run 7; export STUB_POST_RC=1; run 7 --ship
 check "the post fails: exits 1"                    rc_is 1
-check "  not marked as posted, so a re-run retries" [ ! -e "$INT/decision/posted" ]
+check "  not marked as posted"                     absent "$INT/decision/posted"
+check "  gh can't say if it arrived: STATUS=unknown" said "STATUS=unknown"
+run 7 --ship
+check "  a re-run posts nothing"                   [ "$(posts)" = 1 ]
+export STUB_POST_RC=0; run 7 --decide approve; run 7 --ship
+check "  chosen again, it goes out"                said "STATUS=approved:$URL"
+check "    marked as posted, and no longer unknown" eval '[ -s "$INT/decision/posted" ] && absent "$INT/decision/unknown"'
+setup; run 7; STUB_POST_RC=1 run 7 --ship; echo "another body" > "$C/mine.md"; run 7 --decide approve --body-file "$C/mine.md"
+check "chosen again with a body of its own: that one" cmp -s "$C/mine.md" "$INT/decision/body.md"
+check "  and clears the mark"                      absent "$INT/decision/unknown"
+setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"; run 7; STUB_POST_RC=1 run 7 --ship; run 7 --decide approve
+check "another decision after it is that decision" decided "$INT" approve
+check "  and clears the mark"                      absent "$INT/decision/unknown"
 
 setup; run 7; mkdir -p "$REG/decision"; cp "$INT/decision/"* "$REG/decision/"; run 7 --ship
 check "a decision in both stores: refused"         rc_is 1
@@ -673,63 +683,166 @@ check "  and not after"                            [ ! -e "$INT/running" ]
 setup; export STUB_ENGINE_RC=3; run 7
 check "a failed review leaves no marker"           [ ! -e "$INT/running" ]
 
-echo "learning engine: capture, the writer, and never a say in the outcome"
-setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"; run 7
-check "prepare snapshots the proposal"             [ "$(cat "$INT/decision/proposed")" = request-changes ]
-check "  and the draft, after the writer"          cmp -s "$INT/decision/draft.md" "$INT/decision/body.md"
-check "  records its arm and writer"               learned '(.arm | IN("control", "treatment")) and .writer == "llm"'
-check "  the writer saw the body"                  [ "$(calls learn-claude)" = 1 ]
-echo "my own words" > "$C/mine.md"; run 7 --decide approve --body-file "$C/mine.md"
-check "--decide changes the decision and body"     cmp -s "$INT/decision/body.md" "$C/mine.md"
-check "  leaves the snapshots alone"               [ "$(cat "$INT/decision/proposed")" = request-changes ]
-check "  the draft too"                            not cmp -s "$INT/decision/draft.md" "$C/mine.md"
-check "  and runs no writer over a body you gave"  [ "$(calls learn-claude)" = 1 ]
+echo "learning: a lesson turns request-changes into approve with notes"
+setup; taught low 6 1; export STUB_REVIEW="$(merged "$(rated low false c1)" "$(rated low false c2 lib/z.dart:9)" "$(pre CONFIRMED c3)")"; run 7
+check "a lesson that covers it: approve"           said "DECISION=approve"
+check "  the body lists every introduced finding"  grep -qF '`lib/a.dart:3`' "$INT/decision/body.md"
+check "    the one off the diff too"               grep -qF '`lib/z.dart:9`' "$INT/decision/body.md"
+check "    as an approval"                         grep -q '^Approving at .*2 confirmed defects' "$INT/decision/body.md"
+check "  the inline comment is kept"               jq -e '.event == "APPROVE" and (.comments | length == 1)' "$INT/decision/review.json"
+check "  why names the lesson and its counts"      why "$INT" "approve with notes: 2 confirmed, none above low severity, which you don't block on (6 PRs for, 1 against)"
+check "  lesson.json has the base decision"        lesson '. == {id: "low", base: "request-changes", support: 6, against: 1}'
+check "  proposed is the final decision"           [ "$(cat "$INT/decision/proposed")" = approve ]
+check "  the event has both"                       event '.[-1] | .kind == "prepare" and .base == "request-changes" and .final == "approve" and .lesson == "low" and .severity == "low"'
 run 7 --ship
-check "ship records what went out, by a human"     event 'length == 1 and .[0].kind == "ship" and .[0].human
-                                                     and .[0].proposed == "request-changes" and .[0].shipped == "approve"
-                                                     and .[0].agreement == false'
+check "  ship approves"                            said "STATUS=approved:$URL"
+check "    with the comment"                       payload '.event == "APPROVE" and (.comments | length == 1)'
+check "    recorded with the lesson and the url"   event '.[-1] | .kind == "ship" and .lesson == "low" and .url == "'"$URL"'"'
 
+setup; taught medium 5; export STUB_FILES_RC=1 STUB_REVIEW="$(merged "$(rated medium false c1)")"; run 7
+check "the diff can't be read: still approve"      said "DECISION=approve"
+check "  every finding in the body in full"        grep -qF '**Repro.** call reset twice' "$INT/decision/body.md"
+
+setup; author carol; taught low 5; export STUB_AUTOFIX_RC=1 STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+check "no fix prepared for a fix author: approve"  said "DECISION=approve"
+setup; author carol; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+check "a fix stays a fix"                          said "DECISION=fix"
+
+still_blocks() {  # still_blocks <desc> <finding>...
+  local d="$1"; shift; export STUB_REVIEW="$(merged "$@")"; run 7
+  check "$d: request-changes"                      said "DECISION=request-changes"
+  check "  and no lesson on record"                absent "$INT/decision/lesson.json"
+}
+setup; taught medium 9; still_blocks "one high among them" "$(rated low false c1)" "$(rated high false c2 lib/a.dart:5)"
+setup; taught medium 9; still_blocks "one that may be security" "$(rated low false c1)" "$(rated low true c2 lib/a.dart:5)"
+setup; taught medium 9; still_blocks "a second report of one defect that may be security" "$(rated low false c1)" "$(rated low true c2)"
+setup; taught medium 9; still_blocks "one that doesn't say" "$(rated low false c1)" "$(rated low null c2 lib/a.dart:5)"
+setup; taught medium 9; still_blocks "no security field, no severity" "$(finding CONFIRMED c1)"
+setup; taught medium 9; export STUB_REPORT_EXTRA='**Incomplete.** c02'; still_blocks "a slice no one read" "$(rated low false c1)"
+setup; taught low 9; still_blocks "low on, medium off: a medium one" "$(rated medium false c1)"
+setup; taught low 4; still_blocks "four PRs" "$(rated low false c1)"
+
+echo "learning: a lesson turned off between prepare and ship"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+echo '{"off": {"low": "2026-12-03T00:00:00Z"}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+check "ship posts nothing"                         [ "$(posts)" = 0 ]
+check "  says so"                                  said "STATUS=lesson-off"
+check "  exits 1"                                  rc_is 1
+check "  and to choose again"                      says "choose again"
+run 7 --decide approve; run 7 --ship
+check "approve chosen by hand goes out"            said "STATUS=approved:$URL"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7; echo '{' > "$C/learn/choices.json"; run 7 --ship
+check "a learn dir that broke since: not called off" said "STATUS=lesson-unreadable"
+check "  nothing is posted, and it says why"       says "choices.json"
+check "  exits 1"                                  rc_is 1
+check "  posts nothing"                            [ "$(posts)" = 0 ]
+rm "$C/learn/choices.json"; run 7 --ship
+check "  readable again, it goes out"              said "STATUS=approved:$URL"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)" "$(pre CONFIRMED c3)")"; run 7
+echo '{"off": {"low": "x"}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+check "the trunk lane waits for the choice too"    [ "$(grep -c MODE=ship "$C/log/autofix")" = 0 ]
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7; run 7 --ship
+echo '{"off": {"low": "x"}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+check "one already out is just reported"           said "STATUS=exists:$URL"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7; run 7 --decide request-changes; run 7 --ship
+check "changes requested by hand over a lesson"    said "STATUS=changes-requested:$URL"
+check "  the proposal's event stands"              event '.[-2:] | (.[0].base == "request-changes" and .[0].lesson == "low") and .[1].lesson == null'
+
+# Turned off after the early check passed: python3 is the real one, and once lesson-on has said yes, off.
+echo "learning: a lesson turned off just before the post"
+real="$(command -v python3)"; mkdir -p "$SB/race"
+cat > "$SB/race/python3" <<STUB
+#!/usr/bin/env bash
+rc=0; "$real" "\$@" || rc=\$?
+[ "\${2:-}" != lesson-on ] || echo '{"off": {"low": "x"}, "reasons": {}}' > "\$PR_REVIEW_LEARN_DIR/choices.json"
+exit "\$rc"
+STUB
+chmod +x "$SB/race/python3"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)" "$(pre CONFIRMED c3)")"; run 7
+PATH="$SB/race:$PATH" run 7 --ship
+check "nothing is posted"                          [ "$(posts)" = 0 ]
+check "  says so"                                  said "STATUS=lesson-off"
+check "  exits 1"                                  rc_is 1
+check "  the trunk lane waits too"                 [ "$(grep -c MODE=ship "$C/log/autofix")" = 0 ]
+check "  and nothing is marked as out"             absent "$INT/decision/posted" "$INT/decision/unknown"
+
+# The same, but what the race leaves behind can't be read.
+sed 's/echo .{"off.*}. >/echo "{" >/' "$SB/race/python3" > "$SB/race/broken"; mv "$SB/race/broken" "$SB/race/python3"; chmod +x "$SB/race/python3"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+PATH="$SB/race:$PATH" run 7 --ship
+check "unreadable just before the post: says so"   said "STATUS=lesson-unreadable"
+check "  nothing is posted or marked as out"       absent "$INT/decision/posted" "$INT/decision/unknown"
+check "  no post was tried"                        [ "$(posts)" = 0 ]
+
+echo "learning: the post of an approval a lesson made fails, or gets no answer in time"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7; STUB_POST_RC=3 run 7 --ship
+check "gh fails: STATUS=unknown"                   said "STATUS=unknown"
+check "  exits 1"                                  rc_is 1
+run 7 --ship
+check "  a re-run posts nothing"                   [ "$(posts)" = 1 ]
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+STUB_POST_DO='exec sleep 20' PEER_REVIEW_POST_TIMEOUT=1 run 7 --ship
+check "no answer in time: STATUS=unknown"          said "STATUS=unknown"
+check "  exits 1"                                  rc_is 1
+check "  says to look at the PR"                   says "may or may not"
+check "  and that it ran out of time"              says "limit 1s"
+check "  nothing recorded as shipped"              event '[.[] | select(.kind == "ship")] == []'
+echo '{"off": {"low": "x"}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+check "  a re-run posts nothing and says the same" said "STATUS=unknown"
+check "    one post in all"                        [ "$(posts)" = 1 ]
+run 7 --decide approve; run 7 --ship
+check "  chosen again by hand, it goes out"        said "STATUS=approved:$URL"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+STUB_POST_DO='kill -TERM $PPID; exec sleep 20' PEER_REVIEW_POST_TIMEOUT=30 run 7 --ship
+check "the post interrupted: STATUS=unknown"      said "STATUS=unknown"
+check "  and it is marked"                        [ -s "$INT/decision/unknown" ]
+# Ship itself killed while GitHub has the post: the next ship must not send a second one.
+for by in lesson hand; do
+  setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+  d=approve; [ "$by" = lesson ] || { d=request-changes; echo "my own words" > "$C/mine.md"; run 7 --decide "$d" --body-file "$C/mine.md"; }
+  # The stub kills ship from inside the post, so there is no moment to wait for.
+  ( cd "$C/repo" && STUB_POST_DO='kill -KILL "$(cat "$STUB_LOG/ship-pid")"' \
+      sh -c 'echo $$ > "$STUB_LOG/ship-pid"; exec "$0" 7 --ship' "$HERE/peer-review.sh" ) >/dev/null 2>&1 || true
+  check "ship killed during the post ($by): marked" [ -s "$INT/decision/unknown" ]
+  run 7 --ship
+  check "  a re-run posts nothing"                 [ "$(posts)" = 1 ]
+  check "  and says STATUS=unknown"                said "STATUS=unknown"
+  echo "edited since" >> "$INT/decision/body.md"; cp "$INT/decision/body.md" "$C/before.md"; run 7 --decide "$d"
+  check "  the same decision again is taken"       said "DECISION=$d"
+  check "    with the body as edited"              cmp -s "$C/before.md" "$INT/decision/body.md"
+  check "    by hand, so no lesson is needed"      absent "$INT/decision/lesson.json"
+  check "    and why says so"                      grep -q "set by hand" "$INT/decision/why"
+  run 7 --ship
+  check "    and it goes out"                      [ "$(posts)" = 2 ]
+done
+setup; run 7; PEER_REVIEW_POST_TIMEOUT=0 run 7 --ship
+check "a time limit that is no number is refused"  says "PEER_REVIEW_POST_TIMEOUT must be a positive integer"
+
+echo "learning: capture, silent and never fatal"
+setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"; run 7
+echo "my own words" > "$C/mine.md"; run 7 --decide approve --body-file "$C/mine.md"
+check "--decide leaves the proposal alone"         [ "$(cat "$INT/decision/proposed")" = request-changes ]
+run 7 --ship
+check "ship records what went out, by a human"     event '.[-1] | .kind == "ship" and .human and .proposed == "request-changes" and .shipped == "approve"'
 setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"; run 7; PEER_REVIEW_SHIPPER=watch run 7 --ship
-check "an unattended ship is recorded as no one's" event '.[0].human == false and .[0].agreement == true'
+check "an unattended ship is recorded as no one's" event '.[-1].human == false'
 setup; author carol; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"; run 7; run 7 --ship
-check "a fix PR's ship is recorded"                event '.[0].shipped == "fix" and .[0].proposed == "fix"'
-check "  its draft is the fix PR's body"           cmp -s "$INT/decision/draft.md" "$INT/autofix/body.md"
+check "a fix PR's ship is recorded"                event '.[-1] | .shipped == "fix" and .proposed == "fix"'
 
-setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"; run 7; run 7
-check "a re-run over an unshipped decision: one rerun event" \
-                                                   event 'length == 1 and .[0].kind == "rerun" and .[0].proposed == "request-changes"
-                                                     and .[0].head_moved == false'
-export STUB_LIVE="$NEW" STUB_SHA="$NEW"; author alice; run 7
-check "  at a moved head, marked so"               event '.[1].head_moved == true'
-setup; run 7; run 7 --ship; run 7
-check "a re-run over a shipped one: none"          event 'map(.kind) == ["ship"]'
-
-setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")" STUB_WRITER=restyle; run 7
-check "the writer's restyle is frozen"             grep -qx Restyled. "$INT/decision/body.md"
-check "  and still names every finding"            grep -qF '`lib/a.dart:3`' "$INT/decision/body.md"
-for w in drop fail; do
-  setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")" STUB_WRITER="$w"; run 7
-  jq -r .body "$INT/decision/review.json" > "$C/template"
-  check "a writer that ${w}s: the template is frozen" cmp -s "$C/template" "$INT/decision/body.md"
-  check "  and says why"                           learned '.writer == "template" and (.fallback | length > 0)'
-done
-setup; run 7
-check "an approve runs no writer"                  [ "$(calls learn-claude)" = 0 ]
-
-# Capture off, then capture broken: stdout and exit must not tell them apart.
-for mode in off broken; do
-  setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)")"
-  if [ "$mode" = off ]; then export PR_REVIEW_LEARN=off; else : > "$C/learn"; fi
-  run 7; run 7; cp "$C/stdout" "$C/prepare-$mode"; out_rc="$rc"
-  run 7 --ship; cat "$C/stdout" >> "$C/prepare-$mode"; out_rc="$out_rc$rc"
-  cp "$C/prepare-$mode" "$SB/out-$mode"; echo "$out_rc" > "$SB/rc-$mode"
+# Off, missing, broken, damaged: stdout, the decision and the exits must not tell them apart.
+for mode in off missing broken garbage; do
+  setup; export STUB_REVIEW="$(merged "$(rated low false c1)")"
+  case "$mode" in
+    off)     taught low 9; export PR_REVIEW_LEARN=off ;;
+    broken)  : > "$C/learn" ;;
+    garbage) taught low 9; echo 'not json' > "$C/learn/reviews.json"; printf 'x\n[1]\n{"kind":' >> "$C/learn/events.jsonl" ;;
+  esac
+  run 7; cp "$C/stdout" "$SB/out-$mode"; echo "exit $rc" >> "$SB/out-$mode"
+  run 7 --ship; { cat "$C/stdout"; echo "exit $rc"; } >> "$SB/out-$mode"
   unset PR_REVIEW_LEARN
+  check "learning $mode: the same stdout and exits" cmp -s "$SB/out-off" "$SB/out-$mode"
 done
-check "capture off: nothing learned"               absent "$SB/case$((n - 1))/learn" "$SB/case$((n - 1))/intense/alice/7/decision/learn.json"
-check "an unwritable learn dir: same stdout"       cmp -s "$SB/out-off" "$SB/out-broken"
-check "  same exits, learning off"                 [ "$(cat "$SB/rc-off")" = 00 ]
-check "  same exits, learning broken"              [ "$(cat "$SB/rc-broken")" = 00 ]
-check "  and the review still went out"            said "STATUS=changes-requested:$URL"
+check "  which is a change request that went out"  grep -qxF "STATUS=changes-requested:$URL" "$SB/out-off"
 
 echo "the report wording this script keys on still exists"
 PRR="$HERE/../pr-review"

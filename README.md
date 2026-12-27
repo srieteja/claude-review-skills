@@ -46,7 +46,7 @@ With only `claude` signed in, Opus finds and Opus refutes a regular review (Sonn
 | agy | sign in to antigravity; it takes no key | Gemini | optional: a different-family refuter |
 | ollama | `OLLAMA_API_KEY` | glm, kimi, … | optional: a different-family refuter |
 
-- **Keys:** put them in `~/.config/review-skills/config.env`. Override the path with `REVIEW_SKILLS_CONFIG`.
+- **Keys:** put them in `~/.config/review-skills/config.env`. Override the path with `REVIEW_SKILLS_CONFIG`. A file that is there but can't be read, or that others can read, stops the run.
 - **Precedence:** a variable set in the environment beats the file.
 - **File permissions:** keep the file at mode 600. `doctor` fails if others can read it.
 - **Allowlist:** only known keys are read from the file. Everything else in it is ignored.
@@ -123,13 +123,14 @@ If you build on top of these skills, for example a scheduler or a dashboard, wra
 - **Two steps.**
   - `prepare` reviews the PR, decides, and freezes the exact text it will post.
   - `--ship` posts that frozen text, pinned to the reviewed commit. Nothing reaches GitHub before you check it.
-- **Approve gate.** Approval requires all of these:
+- **Approve gate.** Approval, other than one a lesson makes (below), requires all of these:
   - zero CONFIRMED findings;
   - every finding checked;
   - every slice reviewed;
   - output from the anthropic finder.
 
   A run in which the anthropic finder produced nothing can request changes, but it cannot approve.
+- **Lessons.** Your own GitHub reviews can teach it that low or medium findings don't block a merge: after 5 more PRs for than against, it proposes approve with notes instead of a request for changes. Every finding must be checked and every slice reviewed, but such an approval does not require the anthropic finder to have been part of the run. High, unrated and possibly-security findings are never let through. `PR_REVIEW_LEARN=off` turns it off.
 - **Fix PRs.** The review run (`pr-review`) never opens one. `peer-review` prepares a fix PR, and `--ship` opens it, only for authors listed in `PR_REVIEW_FIX_AUTHORS` (empty by default) or when you choose `fix`. For everyone else, confirmed findings become a request for changes.
 - **Engine.** peer-review runs the regular `pr-review` by default. It runs `intense-review` only when asked (`--intense` or `PEER_REVIEW_ENGINE=intense`), and then fails rather than fall back if its third-family refuter isn't ready.
 

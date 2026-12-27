@@ -54,6 +54,37 @@ check "a group/world-readable config is refused" is 'load_config 2>&1; echo rc=$
   "review-skills: $CFG is readable by others -- chmod 600 it (it holds API keys)"
 check "  and the shell exits" is '(load_config) 2>/dev/null; echo rc=$?' rc=1
 chmod 600 "$CFG"
+refused() { # <why> <path>: load_config stops and names it
+  check "a config that is there but can't be read is refused: $1" \
+    is 'REVIEW_SKILLS_CONFIG="'"$2"'"; (load_config) 2>&1; echo rc=$?' \
+    "review-skills: $2 can't be read -- fix or remove it, since it may hold settings that matter
+rc=1"
+}
+ln -s "$SB/gone" "$SB/dangling.env"; mkdir "$SB/dir.env"; ln -s loop "$SB/loop"; echo x > "$SB/file"
+refused "a link to nothing" "$SB/dangling.env"
+refused "a folder" "$SB/dir.env"
+mkdir "$SB/x: No such file or directory"
+refused "whatever its name says" "$SB/x: No such file or directory"
+refused "links in a circle above it" "$SB/loop/config.env"
+refused "a file where its folder should be" "$SB/file/config.env"
+check "a config whose folders don't exist yet is not an error" is \
+  'REVIEW_SKILLS_CONFIG="'"$SB"'/no/such/config.env"; load_config 2>&1; echo ok' ok
+if [ "$(id -u)" = 0 ]; then
+  echo "  - skipped: configs that permissions hide (root reads everything)"
+else
+  mkdir -p "$SB/shut/in"; echo PR_REVIEW_LEARN=off > "$SB/shut/in/config.env"; ln -s "$SB/shut/in" "$SB/via"
+  chmod 000 "$SB/shut/in/config.env"
+  refused "its own mode" "$SB/shut/in/config.env"
+  chmod 600 "$SB/shut/in/config.env"; chmod 000 "$SB/shut"
+  refused "a folder that can't be searched" "$SB/shut/in/config.env"
+  refused "a link into such a folder" "$SB/via/config.env"
+  chmod 700 "$SB/shut"
+  check "  and a relative path from such a folder" \
+    is 'cd "'"$SB"'/shut"; chmod 000 .; REVIEW_SKILLS_CONFIG=config.env; (load_config) 2>&1; echo rc=$?' \
+    "review-skills: config.env can't be read -- fix or remove it, since it may hold settings that matter
+rc=1"
+  chmod 700 "$SB/shut"
+fi
 CFG=""
 
 echo "credentials"

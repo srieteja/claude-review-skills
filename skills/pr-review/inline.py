@@ -28,7 +28,7 @@ An event other than COMMENT posts only CONFIRMED findings: a change request or a
 never carries a claim no one could verify.
 
 usage: inline.py --merged merged.json --meta meta.json [--repo owner/name]
-                 [--event COMMENT|REQUEST_CHANGES] [--out payload.json]
+                 [--event COMMENT|REQUEST_CHANGES|APPROVE] [--out payload.json]
        --repo defaults to the one in meta.json's url.
 """
 import argparse, json, os, re, subprocess, sys
@@ -126,7 +126,7 @@ def main():
     ap.add_argument("--merged", required=True)
     ap.add_argument("--meta", required=True)
     ap.add_argument("--repo")
-    ap.add_argument("--event", default="COMMENT", choices=["COMMENT", "REQUEST_CHANGES"])
+    ap.add_argument("--event", default="COMMENT", choices=["COMMENT", "REQUEST_CHANGES", "APPROVE"])
     ap.add_argument("--out")
     a = ap.parse_args()
 

@@ -1,989 +1,748 @@
-"""peer-review/review_learn.py -- capture, metrics, profile, distill and writer. Every
-test runs against temp stores and a temp learn dir; the LLM is always a stub, never claude."""
+"""peer-review/review_learn.py -- counting, choices, the guard, sync. Every test runs against temp
+stores and a temp learn dir, with a gh stub that answers one kind of query and nothing else."""
 import contextlib
-import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
-from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import review_learn as rl  # noqa: E402
 
-SHA = "a" * 40
-NOW = datetime(2026, 10, 24, 12, 0, 0, tzinfo=timezone.utc)
-URL = "https://github.com/acme/%s/pull/%s"
-
-F_A = {"id": "anthropic.t01-F1", "file": "lib/a.dart", "line": 10, "severity": "medium",
-       "claim": "a breaks", "title": "a breaks", "v": {"verdict": "CONFIRMED"}}
-F_B = {"id": "anthropic.c02-F1", "file": "lib/b.dart", "line": 20, "severity": "low",
-       "claim": "b breaks", "title": "b breaks", "v": {"verdict": "CONFIRMED"}}
-F_R = {"id": "agy.c03-F1", "file": "lib/c.dart", "line": 30, "severity": "low",
-       "claim": "c refuted", "v": {"verdict": "REFUTED"}}
-# #2387: two finders, one defect, the same marker twice.
-F_A2 = {"id": "agy.t01-F1", "file": "lib/a.dart", "line": 10, "severity": "medium",
-        "claim": "a breaks, again", "v": {"verdict": "CONFIRMED"}}
+T0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+A, B = "a" * 40, "b" * 40
+URL = "https://github.com/acme/widgets/pull/%d"
 
 
-# Off the diff: review_body() writes it in full, since it has no inline comment.
-F_C = {"id": "anthropic.t02-F1", "file": "lib/c.dart", "line": 5, "severity": "low", "title": "c leaks",
-       "claim": "The socket is never closed when @override fires.", "repro": "Call stop() twice.",
-       "v": {"verdict": "CONFIRMED"}}
+def at(minutes):
+    return rl.fmt_ts(T0 + timedelta(minutes=minutes))
 
 
-def body(*findings, sha=SHA, full=()):
-    """confirmed.jq's review_body: a verdict line, a one-liner per finding, `full` ones in full."""
-    lines = ["Requesting changes at `%s`: %d confirmed defects, each inline below." % (sha[:12], len(findings)), ""]
-    lines += ["- `%s:%s` — %s" % (f["file"], f["line"], f["claim"]) for f in findings]
-    for f in full:
-        lines += ["", "**%s** (`%s:%s`)" % (f["title"], f["file"], f["line"]), "", rl.quiet(f["claim"]),
-                  "", "**Repro.** " + rl.quiet(f["repro"])]
-    return "\n".join(lines) + "\n"
+# gh: answers a reviews query from $STUB_PRS ({"<repo>#<n>": pullRequest}) and logs the PRs of each
+# call. Anything that could write -- another endpoint, a method, a mutation -- is logged as WRITE.
+GH = r'''#!/usr/bin/env python3
+import json, os, sys
+v = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+q = v.get("query", "")
+log = open(os.environ["STUB_LOG"], "a")
+if sys.argv[1:3] != ["api", "graphql"] or "mutation" in q or not q.startswith("query"):
+    log.write("WRITE %s\n" % sys.argv[1:]); sys.exit(1)
+if os.environ.get("STUB_HANG"): import time; time.sleep(30)
+if os.environ.get("STUB_DOWN"): log.write("down\n"); sys.exit("HTTP 502")
+prs, data, asked = json.loads(os.environ["STUB_PRS"]), {"viewer": {"login": "me"}}, []
+i = 0
+while "r%d" % i in v:
+    k = "%s#%s" % (v["r%d" % i], v["n%d" % i]); asked.append(k)
+    data["p%d" % i] = {"pullRequest": prs[k]} if k in prs else None
+    i += 1
+log.write(" ".join(asked) + "\n")
+print(json.dumps({"data": data})); sys.exit(1 if None in data.values() else 0)
+'''
 
 
-TEMPLATE = body(F_A, F_B)
-SEED = """---
-name: pr-review-posting-style
-description: "Posted PR reviews must be terse inline comments with one-click suggestion blocks, not long wall-of-text bodies"
-metadata:
-  type: feedback
----
-
-When posting a review to a PR, use a one-line review body and short inline comments.
-"""
+def finding(severity="low", security=False, verdict="CONFIRMED", **more):
+    f = {"id": "c01-F1", "file": "lib/a.dart", "line": 1, "severity": severity, "claim": "a breaks",
+         "v": {"verdict": verdict}, **more}
+    if security is not None:
+        f["security"] = security
+    return f
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.intense = self.tmp / "reviews-intense"
-        self.regular = self.tmp / "reviews"
-        self.learn = self.tmp / "state" / "learn"
-        self.seed = self.tmp / "pr-review-posting-style.md"
-        self.seed.write_text(SEED)
-        self.env = {"PR_REVIEW_LEARN_DIR": str(self.learn), "PR_REVIEW_INTENSE_DIR": str(self.intense),
-                    "PR_REVIEW_DIR": str(self.regular), "PR_REVIEW_LEARN_SEED": str(self.seed),
-                    "PR_REVIEW_STATE": str(self.tmp / "state")}
-        self.saved = {k: os.environ.get(k) for k in list(self.env) + ["PEER_REVIEW_SHIPPER"]}
-        os.environ.update(self.env)
-        os.environ.pop("PEER_REVIEW_SHIPPER", None)
+        self.learn, self.store = self.tmp / "learn", self.tmp / "reviews"
+        self.log = self.tmp / "gh.log"
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "bin/gh").write_text(GH)
+        (self.tmp / "bin/gh").chmod(0o755)
+        self.saved = dict(os.environ)
+        for k in ("PEER_REVIEW_SHIPPER", "PR_REVIEW_LEARN", "PR_REVIEW_STATE", "STUB_DOWN", "STUB_HANG",
+                  "PR_REVIEW_INTENSE_DIR"):
+            os.environ.pop(k, None)
+        # Never the developer's own: no config file, and a home of its own for every default path.
+        os.environ.update(HOME=str(self.tmp / "home"), REVIEW_SKILLS_CONFIG=str(self.tmp / "config.env"),
+                          PR_REVIEW_LEARN_DIR=str(self.learn), PR_REVIEW_DIR=str(self.store),
+                          PATH="%s:%s" % (self.tmp / "bin", os.environ["PATH"]),
+                          STUB_LOG=str(self.log), STUB_PRS="{}")
+        rl._config.cache_clear()
+
+    def config(self, *lines, mode=0o600):
+        path = self.tmp / "config.env"
+        path.write_text("".join(line + "\n" for line in lines))
+        path.chmod(mode)
+        rl._config.cache_clear()
 
     def tearDown(self):
-        for k, v in self.saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        os.environ.clear()
+        os.environ.update(self.saved)
 
-    def review(self, pr=2387, repo="widgets", author="bob", store=None,
-               decision="request-changes", findings=(F_A, F_B, F_R), text=TEMPLATE, sha=SHA,
-               meta=True):
-        d = (store or self.intense) / author / repo / str(pr)
-        (d / "decision").mkdir(parents=True)
-        (d / ("pr%s-review.md" % pr)).write_text(
-            "# PR #%s — t\n\n%s · reviewed at head `%s`\n" % (pr, URL % (repo, pr), sha))
-        if meta:
-            (d / "meta.json").write_text(json.dumps(
-                {"url": URL % (repo, pr), "headRefOid": sha, "author": {"login": author}}))
-            (d / "merged.json").write_text(json.dumps(list(findings)))
-        (d / "decision" / "sha").write_text(sha + "\n")
-        (d / "decision" / "body.md").write_text(text)
-        (d / "decision" / "decision").write_text(decision + "\n")
+    # what the tool proposed, and what GitHub says the owner did
+    def proposed(self, pr, minute=0, severity="low", sha=A, base="request-changes", lesson=None):
+        rl.append_event({"kind": "prepare", "ts": at(minute), "key": "widgets#%d" % pr, "url": URL % pr,
+                         "sha": sha, "base": base, "final": "approve" if lesson else base,
+                         "lesson": lesson, "severity": severity})
+
+    def reviewed(self, pr, *reviews):
+        """reviews: (state, minute[, sha[, url]])"""
+        path = self.learn / "reviews.json"
+        prs = json.loads(path.read_text()) if path.exists() else {}
+        prs["widgets#%d" % pr] = {"state": "OPEN", "reviews": [
+            {"state": r[0], "at": at(r[1]), "sha": r[2] if len(r) > 2 else A,
+             "url": r[3] if len(r) > 3 else URL % pr + "#pullrequestreview-%d" % r[1]} for r in reviews]}
+        self.learn.mkdir(exist_ok=True)
+        path.write_text(json.dumps(prs))
+
+    def supports(self, n, severity="low", first=100):
+        for pr in range(first, first + n):
+            self.proposed(pr, severity=severity)
+            self.reviewed(pr, ("APPROVED", 5))
+
+    def contradicts(self, pr, severity="low"):
+        self.proposed(pr, severity=severity)
+        self.reviewed(pr, ("CHANGES_REQUESTED", 5))
+
+    def lesson(self, lid="low"):
+        return next(x for x in rl.lessons() if x["id"] == lid)
+
+    def count(self, lid="low"):
+        x = self.lesson(lid)
+        return len(x["support"]), len(x["against"]), x["on"]
+
+    def cli(self, *args, stdin=""):
+        p = subprocess.run([sys.executable, str(HERE / "review_learn.py")] + list(args), input=stdin,
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def soften(self, *findings):
+        rc, out, _ = self.cli("soften", stdin=json.dumps(list(findings)))
+        return json.loads(out) if rc == 0 and out else None
+
+    def stored(self, pr, sha=A, decision="request-changes", findings=None, author="bob", **files):
+        d = self.store / author / "widgets" / str(pr)
+        (d / "decision").mkdir(parents=True, exist_ok=True)
+        (d / "meta.json").write_text(json.dumps({"url": URL % pr, "headRefOid": sha}))
+        (d / "merged.json").write_text(json.dumps([finding()] if findings is None else findings))
+        for name, text in {"sha": sha, "decision": decision, **files}.items():
+            (d / "decision" / name).write_text(text + "\n")
         return d
 
-    def ship(self, d, decision=None, text=None, posted="https://github.com/x/pull/1#r"):
-        if decision:
-            (d / "decision" / "decision").write_text(decision + "\n")
-        if text is not None:
-            (d / "decision" / "body.md").write_text(text)
-        (d / "decision" / "posted").write_text(posted + "\n")
-        return rl.record_ship(d)
 
-    def events(self):
-        return rl.read_events()
+class Counting(Base):
+    def test_on_at_five_net(self):
+        self.supports(4)
+        self.assertEqual(self.count(), (4, 0, False))
+        self.supports(1, first=104)
+        self.assertEqual(self.count(), (5, 0, True))
+        self.contradicts(200)
+        self.assertEqual(self.count(), (5, 1, False))
+        self.supports(1, first=105)
+        self.assertEqual(self.count(), (6, 1, True))
 
+    def test_changes_requested_then_approved_is_one_contradiction(self):
+        self.proposed(1)
+        self.reviewed(1, ("CHANGES_REQUESTED", 5), ("APPROVED", 9))
+        self.assertEqual(self.count()[:2], (0, 1))
 
-class TestSnapshot(Base):
-    """Plan test 1 at module level; the shell version goes in offline-test.sh with the hooks."""
+    def test_approval_on_a_later_commit_counts(self):
+        self.proposed(1)
+        self.reviewed(1, ("APPROVED", 5, B))
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_prepare_snapshots_proposed_and_draft_once(self):
-        d = self.review()
-        rl.record_prepare(d)
-        self.assertEqual((d / "decision" / "proposed").read_text().strip(), "request-changes")
-        self.assertEqual((d / "decision" / "draft.md").read_text(), TEMPLATE)
-        # a human --decide afterwards changes decision and body, never the snapshots
-        (d / "decision" / "decision").write_text("approve\n")
-        (d / "decision" / "body.md").write_text("lgtm\n")
-        rl.record_prepare(d)
-        self.assertEqual((d / "decision" / "proposed").read_text().strip(), "request-changes")
-        self.assertEqual((d / "decision" / "draft.md").read_text(), TEMPLATE)
+    def test_a_review_older_than_the_proposal_does_not(self):
+        self.proposed(1, minute=10)
+        self.reviewed(1, ("APPROVED", 5))
+        self.assertEqual(self.count()[:2], (0, 0))
 
-    def test_prepare_records_arm_engine_and_profile_version(self):
-        d = self.review()
-        rl.record_prepare(d)
-        learn = json.loads((d / "decision" / "learn.json").read_text())
-        self.assertEqual(learn["arm"], rl.arm_for("widgets#2387"))
-        self.assertEqual(learn["engine"], "intense")
-        self.assertIn("profile_version", learn)
+    def test_a_review_keeps_its_proposal_after_a_re_review(self):
+        self.proposed(1, severity="low")
+        self.proposed(1, minute=10, severity="high", sha=B)
+        self.reviewed(1, ("APPROVED", 5))
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_a_fix_snapshots_the_fix_body(self):
-        d = self.review(decision="fix")
-        (d / "decision" / "body.md").unlink()
-        (d / "autofix").mkdir()
-        (d / "autofix" / "body.md").write_text("fixes it\n")
-        rl.record_prepare(d)
-        self.assertEqual((d / "decision" / "draft.md").read_text(), "fixes it\n")
+    def test_the_proposal_at_the_reviewed_commit_beats_a_later_one(self):
+        self.proposed(1, severity="low")
+        self.proposed(1, minute=3, base="approve", severity=None, sha=B)
+        self.reviewed(1, ("APPROVED", 5, A))
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_a_lane_only_fix_snapshots_the_lane_body_trunk_first(self):
-        """A merged-PR fix freezes only autofix/trunk/; a lane is read when autofix/body.md is absent."""
-        for lanes, want in ((("stacked",), "stacked\n"), (("trunk", "stacked"), "trunk\n")):
-            d = self.review(decision="fix", pr=2387 + len(lanes))
-            (d / "decision" / "body.md").unlink()
-            for lane in lanes:
-                (d / "autofix" / lane).mkdir(parents=True)
-                (d / "autofix" / lane / "body.md").write_text(lane + "\n")
-            rl.record_prepare(d)
-            self.assertEqual((d / "decision" / "draft.md").read_text(), want, lanes)
+    def test_medium_supports_count_for_low_and_low_contradictions_against_medium(self):
+        self.supports(2, severity="medium")
+        self.supports(1, severity="low", first=110)
+        self.assertEqual((self.count("low")[:2], self.count("medium")[:2]), ((3, 0), (2, 0)))
+        self.contradicts(200, severity="low")
+        self.contradicts(201, severity="medium")
+        self.assertEqual((self.count("low")[:2], self.count("medium")[:2]), ((3, 1), (2, 2)))
 
+    def test_high_unrated_and_an_approving_tool_count_for_nothing(self):
+        self.supports(1, severity="high")
+        self.supports(1, severity=None, first=101)
+        self.contradicts(102, severity="high")
+        self.proposed(103, base="approve", severity=None)
+        self.reviewed(103, ("CHANGES_REQUESTED", 5))
+        self.assertEqual((self.count("low")[:2], self.count("medium")[:2]), ((0, 0), (0, 0)))
 
-class TestShip(Base):
-    def test_disagreement(self):
-        """Plan test 2, first half."""
-        d = self.review(decision="approve", text="ok\n")
-        rl.record_prepare(d)
-        e = self.ship(d, decision="request-changes", text=TEMPLATE)
-        self.assertEqual((e["proposed"], e["shipped"], e["agreement"]), ("approve", "request-changes", False))
-        self.assertEqual((e["key"], e["repo"], e["pr"], e["author"], e["sha8"]),
-                         ("widgets#2387", "widgets", 2387, "bob", SHA[:8]))
-        self.assertTrue(e["human"])
+    def test_only_approvals_and_change_requests_are_votes(self):
+        self.proposed(1)
+        self.reviewed(1, ("COMMENTED", 5), ("DISMISSED", 6), ("PENDING", 7))
+        self.assertEqual(self.count()[:2], (0, 0))
 
-    def test_one_removed_marker_is_exactly_one_drop(self):
-        """Plan test 2, second half."""
-        d = self.review()
-        rl.record_prepare(d)
-        e = self.ship(d, text=body(F_A))
-        self.assertTrue(e["agreement"])
-        self.assertEqual(e["confirmed"], [F_A["id"], F_B["id"]])
-        self.assertEqual([x["fid"] for x in e["dropped"]], [F_B["id"]])
-        self.assertEqual(e["dropped"][0]["file"], "lib/b.dart")
-        self.assertEqual(e["dropped"][0]["line"], 20)
+    def ship(self, human, minute=5, url=None, sha=A):
+        rl.append_event({"kind": "ship", "key": "widgets#1", "ts": at(minute), "human": human, "sha8": sha[:8],
+                         "url": url})
 
-    def test_a_shared_marker_counts_each_finding(self):
-        """#2387 had two CONFIRMED findings on one line; dropping one of the two entries is a drop."""
-        d = self.review(findings=(F_A, F_A2, F_B), text=body(F_A, F_A2, F_B))
-        rl.record_prepare(d)
-        e = self.ship(d, text=body(F_A, F_B))
-        self.assertEqual([x["fid"] for x in e["dropped"]], [F_A2["id"]])
-        e2 = self.review(pr=2388, findings=(F_A, F_A2), text=body(F_A, F_A2))
-        rl.record_prepare(e2)
-        self.assertEqual(self.ship(e2)["dropped"], [])
+    def test_an_unattended_ships_review_does_not_count_and_a_human_one_does(self):
+        self.proposed(1)
+        self.reviewed(1, ("CHANGES_REQUESTED", 5))
+        self.ship(True)
+        self.assertEqual(self.count()[:2], (0, 1))
+        self.ship(False, minute=6)
+        self.assertEqual(self.count()[:2], (0, 0))
 
-    def test_a_hand_written_basename_marker_keeps_the_finding(self):
-        """#2891: the shipped body named `enroll_verb_handler.dart:345`, not the full path."""
-        d = self.review(findings=(F_A, F_B))
-        e = self.ship(d, text="Request changes.\n\n**a** (`a.dart:10`) and see `lib/b.dart:20`.\n")
-        self.assertEqual(e["dropped"], [])
-        d2 = self.review(pr=2389, findings=(F_A,))
-        self.assertEqual(len(self.ship(d2, text="`xa.dart:10` `a.dart:11`\n")["dropped"]), 1)
+    def test_unattended_matches_by_url_or_by_commit_and_time(self):
+        self.proposed(1)
+        self.reviewed(1, ("CHANGES_REQUESTED", 5, A, "https://x/1"))
+        self.ship(False, minute=9)
+        self.ship(False, minute=5, sha=B)
+        self.assertEqual(self.count()[:2], (0, 1), "another time, another commit")
+        self.ship(False, minute=60, url="https://x/1")
+        self.assertEqual(self.count()[:2], (0, 0))
 
-    def test_bodies_are_kept_beside_the_event(self):
-        d = self.review()
-        rl.record_prepare(d)
-        e = self.ship(d, text=TEMPLATE + "\nthanks\n")
-        kept = json.loads((self.learn / "bodies" / (e["id"] + ".json")).read_text())
-        self.assertEqual(kept["draft"], TEMPLATE)
-        self.assertEqual(kept["shipped"], TEMPLATE + "\nthanks\n")
-        self.assertGreater(e["edit_ratio"], 0)
+    def test_an_approval_after_an_unattended_change_request_counts_only_at_its_commit(self):
+        """At another commit the author probably fixed what the tool had asked for."""
+        self.proposed(1)
+        self.reviewed(1, ("CHANGES_REQUESTED", 5), ("APPROVED", 60, B))
+        self.ship(False)
+        self.assertEqual(self.count()[:2], (0, 0))
+        self.reviewed(1, ("CHANGES_REQUESTED", 5), ("APPROVED", 60, A))
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_watch_ships_are_not_human_and_stats_ignore_them(self):
-        """Plan test 3."""
-        d = self.review()
-        rl.record_prepare(d)
-        os.environ["PEER_REVIEW_SHIPPER"] = "watch"
-        e = self.ship(d)
-        self.assertFalse(e["human"])
-        s = rl.stats(window=None, now=NOW)
-        self.assertEqual(s["all"]["ships"], 0)
+    def test_an_unattended_change_request_on_an_older_proposal_does_not_matter(self):
+        self.proposed(1)
+        self.ship(False)
+        self.proposed(1, minute=10, sha=B)
+        self.reviewed(1, ("CHANGES_REQUESTED", 5), ("APPROVED", 60, B))
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_ship_is_recorded_once_per_head(self):
-        d = self.review()
-        rl.record_prepare(d)
-        self.ship(d)
-        self.assertIsNone(rl.record_ship(d))
-        self.assertEqual(len(self.events()), 1)
+    def test_an_approval_before_the_unattended_change_request_still_counts(self):
+        self.proposed(1)
+        self.reviewed(1, ("APPROVED", 5, B))
+        self.ship(False, minute=60)
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_no_posted_no_event(self):
-        d = self.review()
-        self.assertIsNone(rl.record_ship(d))
-        self.assertEqual(self.events(), [])
+    def test_a_pr_a_lesson_changed_can_only_contradict(self):
+        self.proposed(1, lesson="low")
+        self.reviewed(1, ("APPROVED", 5))
+        self.assertEqual(self.count()[:2], (0, 0))
+        self.reviewed(1, ("APPROVED", 5), ("CHANGES_REQUESTED", 9))
+        self.assertEqual(self.count()[:2], (0, 1))
 
-    def test_repo_from_the_report_when_there_is_no_meta(self):
-        d = self.review(pr=2373, repo="widgets", author="alice", decision="approve",
-                        findings=(), text="clean\n", meta=False, store=self.regular)
-        e = self.ship(d)
-        self.assertEqual((e["key"], e["engine"]), ("widgets#2373", "regular"))
-        self.assertIsNone(e["proposed"])
-        self.assertIsNone(e["edit_ratio"])
+    def test_a_reason_takes_the_pr_out(self):
+        self.supports(1)
+        for reason, n in (("wrong-finding", 0), ("not-read", 0), ("not-blocking", 1)):
+            rl.set_reason("widgets#100", reason)
+            self.assertEqual(self.count()[0], n, reason)
 
-    def test_repo_from_the_store_path_when_nothing_names_it(self):
-        d = self.review(pr=12, repo="gadgets", meta=False)
-        (d / "pr12-review.md").write_text("# PR #12 — t\n")
-        self.assertEqual(rl.pr_info(d), ("gadgets#12", "gadgets", 12, "bob"))
+    def test_an_override_is_an_approval_over_request_changes(self):
+        self.supports(1)
+        self.contradicts(200)
+        self.proposed(201, lesson="low")
+        self.reviewed(201, ("APPROVED", 5))
+        rl.set_reason("widgets#100", "not-read")
+        self.assertEqual([rl.override("widgets#%d" % n) for n in (100, 200, 201, 999)],
+                         [{"reason": "not-read"}, None, None, None])
+
+    def test_a_lesson_lists_its_prs(self):
+        self.supports(1)
+        self.contradicts(200)
+        x = self.lesson()
+        self.assertEqual((x["support"], x["against"]), (
+            [{"key": "widgets#100", "url": URL % 100}], [{"key": "widgets#200", "url": URL % 200}]))
+        self.assertEqual((x["net"], x["needed"]), (0, 5))
 
 
-class TestRerun(Base):
-    """Plan test 4 at module level."""
+class Choices(Base):
+    def test_off_by_the_owner_stays_off_until_turned_on(self):
+        self.supports(5)
+        rl.set_lesson("low", False)
+        self.supports(3, first=105)
+        self.assertEqual((self.lesson()["on"], self.lesson()["off"]), (False, True))
+        rl.set_lesson("low", True)
+        self.assertEqual((self.lesson()["on"], self.lesson()["off"]), (True, False))
 
-    def test_unshipped_decision_appends_one_rerun_with_the_old_proposal(self):
-        d = self.review()
-        rl.record_prepare(d)
-        (d / "decision" / "decision").write_text("approve\n")  # a --decide in between
-        missing = self.regular / "bob" / "2387"
-        rl.record_rerun([missing, d], head=SHA)
-        (e,) = self.events()
-        self.assertEqual((e["kind"], e["proposed"], e["shipped"]), ("rerun", "request-changes", None))
-        self.assertEqual(e["decided"], "approve")
-        self.assertFalse(e["head_moved"])
+    def test_medium_is_never_on_while_low_is_off(self):
+        self.supports(5, severity="medium")
+        rl.set_lesson("low", False)
+        self.assertEqual([x["on"] for x in rl.lessons()], [False, False])
+        rl.set_lesson("medium", True)
+        self.assertEqual([x["on"] for x in rl.lessons()], [True, True])
+        rl.set_lesson("medium", False)
+        self.assertEqual([x["on"] for x in rl.lessons()], [True, False])
 
-    def test_posted_dir_appends_nothing(self):
-        d = self.review()
-        (d / "decision" / "posted").write_text("u\n")
-        rl.record_rerun([d])
-        self.assertEqual(self.events(), [])
+    def test_unknown_names_are_refused(self):
+        self.supports(1)
+        for call in (lambda: rl.set_lesson("high", False), lambda: rl.set_reason("widgets#999", "not-read")):
+            self.assertRaises(KeyError, call)
+        self.assertRaises(ValueError, rl.set_reason, "widgets#100", "because")
 
-    def test_head_moved_is_recorded(self):
-        d = self.review()
-        rl.record_rerun([d], head="b" * 40)
-        self.assertTrue(self.events()[0]["head_moved"])
+    def test_writes_at_the_same_time_lose_nothing(self):
+        """The page's two kinds of choice and the watcher's sync, all at once."""
+        self.supports(20)
+        os.environ["STUB_PRS"] = json.dumps({"widgets#%d" % n: {"state": "OPEN", "reviews": {"nodes": []}}
+                                             for n in range(100, 120)})
+        jobs = [threading.Thread(target=rl.set_reason, args=("widgets#%d" % n, "not-read")) for n in range(100, 120)]
+        jobs += [threading.Thread(target=rl.set_lesson, args=("medium", False)), threading.Thread(target=rl.sync)]
+        jobs += [threading.Thread(target=self.stored_prepare, args=(n,)) for n in range(300, 310)]
+        for j in jobs:
+            j.start()
+        for j in jobs:
+            j.join()
+        got = json.loads((self.learn / "choices.json").read_text())
+        self.assertEqual((len(got["reasons"]), list(got["off"])), (20, ["medium"]))
+        self.assertLessEqual({"widgets#%d" % n for n in range(100, 120)}, set(json.loads((self.learn / "reviews.json").read_text())))
+        self.assertLessEqual({"widgets#%d" % n for n in range(300, 310)}, {e["key"] for e in rl.read_events()})
 
-
-class TestCli(Base):
-    """Plan test 5 at CLI level: record never fails, never prints."""
-
-    def run_cli(self, *args, env=None):
-        e = dict(os.environ, **(env or {}))
-        return subprocess.run([sys.executable, str(HERE / "review_learn.py")] + list(args),
-                              capture_output=True, text=True, env=e)
-
-    def test_unwritable_store_exits_0_with_empty_stdout(self):
-        d = self.review()
-        (d / "decision" / "posted").write_text("u\n")
-        unposted = self.review(pr=2400)
-        blocker = self.tmp / "file"
-        blocker.write_text("not a dir")
-        for args in (("record", "prepare", str(d)), ("record", "ship", str(d)),
-                     ("record", "rerun", str(unposted)), ("write-body", str(d))):
-            p = self.run_cli(*args, env={"PR_REVIEW_LEARN_DIR": str(blocker / "learn"),
-                                         "PR_REVIEW_LEARN_CLAUDE": "/nonexistent"})
-            self.assertEqual((p.returncode, p.stdout), (0, ""), args)
-
-    def test_bad_arguments_still_exit_0(self):
-        for args in (("record",), ("record", "nope"), ("record", "ship"), ("write-body",)):
-            p = self.run_cli(*args)
-            self.assertEqual((p.returncode, p.stdout), (0, ""), args)
-
-    def test_errors_are_logged(self):
-        self.run_cli("record", "ship", str(self.tmp / "nowhere"))
-        self.assertTrue((self.learn / "errors.log").exists())
-
-    def test_off_switch_is_a_no_op(self):
-        d = self.review()
-        p = self.run_cli("record", "prepare", str(d), env={"PR_REVIEW_LEARN": "off"})
-        self.assertEqual(p.returncode, 0)
-        self.assertFalse((d / "decision" / "proposed").exists())
-
-    def test_record_ship_via_cli(self):
-        d = self.review()
-        self.assertEqual(self.run_cli("record", "prepare", str(d)).returncode, 0)
-        (d / "decision" / "posted").write_text("u\n")
-        self.assertEqual(self.run_cli("record", "ship", str(d)).stdout, "")
-        self.assertEqual(len(self.events()), 1)
-
-    def test_stats_prints_json(self):
-        p = self.run_cli("stats")
-        self.assertEqual(p.returncode, 0)
-        self.assertIn("all", json.loads(p.stdout))
+    def stored_prepare(self, pr):
+        rl.record_prepare(self.stored(pr))
 
 
-class TestStats(Base):
-    """Plan test 6."""
+class Guard(Base):
+    def test_low_on_covers_low_only(self):
+        self.supports(6)
+        self.assertEqual(self.soften(finding("low"), finding("low")),
+                         {"id": "low", "base": "request-changes", "support": 6, "against": 0})
+        self.assertIsNone(self.soften(finding("low"), finding("medium")))
 
-    def test_edit_ratio_bounds(self):
-        self.assertEqual(rl.edit_ratio("a b c", "a b c"), 0.0)
-        self.assertEqual(rl.edit_ratio("a b c", "x y z"), 1.0)
-        self.assertIsNone(rl.edit_ratio(None, "x"))
+    def test_medium_on_never_covers_high_security_or_the_unknown(self):
+        self.supports(5, severity="medium")
+        self.assertEqual(self.soften(finding("medium"), finding("low"))["id"], "medium")
+        self.assertEqual(self.soften(finding("low"))["id"], "low")
+        for bad in (finding("high"), finding("low", security=True), finding("low", security=None),
+                    finding("low", security="false"), finding(None), finding("critical")):
+            self.assertIsNone(self.soften(finding("medium"), bad), bad)
+        self.assertIsNone(self.soften())
 
-    def shipped(self, pr, arm, draft, final, proposed="request-changes", shipped="request-changes"):
-        d = self.review(pr=pr, decision=proposed, text=draft)
-        rl.record_prepare(d)
-        learn = json.loads((d / "decision" / "learn.json").read_text())
-        learn["arm"] = arm
-        (d / "decision" / "learn.json").write_text(json.dumps(learn))
-        return self.ship(d, decision=shipped, text=final)
-
-    def test_split_by_arm_each_with_n(self):
-        self.shipped(1, "treatment", TEMPLATE, TEMPLATE)
-        self.shipped(2, "treatment", TEMPLATE, body(F_A), proposed="approve")
-        self.shipped(3, "control", "a b c", "x y z")
-        s = rl.stats(window=None, now=NOW)
-        t, c = s["arms"]["treatment"], s["arms"]["control"]
-        self.assertEqual(t["edit_ratio"]["n"], 2)
-        self.assertEqual(t["agreement"], {"value": 0.5, "n": 2})
-        self.assertEqual(t["keep_rate"], {"value": 0.75, "n": 4})
-        self.assertEqual(c["edit_ratio"], {"value": 1.0, "n": 1})
-        self.assertEqual(s["all"]["ships"], 3)
-
-    def test_no_arm_is_baseline_and_null_metrics_are_left_out(self):
-        d = self.review(pr=5)
-        e = self.ship(d)  # no prepare snapshot: nothing to compare
-        self.assertIsNone(e["arm"])
-        b = rl.stats(window=None, now=NOW)["arms"]["baseline"]
-        self.assertEqual(b["edit_ratio"], {"value": None, "n": 0})
-        self.assertEqual(b["agreement"], {"value": None, "n": 0})
-        self.assertEqual(b["ships"], 1)
-
-    def test_rerun_rate_counts_same_head_reruns_over_decided_prs(self):
-        a = self.review(pr=1)
-        rl.record_prepare(a)
-        rl.record_rerun([a], head=SHA)
-        rl.record_rerun([a], head="b" * 40)  # the author pushed: not a vote against the review
-        self.ship(a)
-        s = rl.stats(window=None, now=NOW)["all"]
-        self.assertEqual(s["rerun_rate"], {"value": 1.0, "n": 1})
-
-    def test_window_excludes_old_events(self):
-        d = self.review(pr=1)
-        rl.record_prepare(d)
-        self.ship(d)
-        later = datetime.now(timezone.utc) + timedelta(days=60)
-        self.assertEqual(rl.stats(window=30, now=later)["all"]["ships"], 0)
-
-
-class TestArm(Base):
-    """Plan test 10."""
-
-    def test_stable_and_about_a_fifth(self):
-        self.assertEqual({rl.arm_for("gadgets#2894") for _ in range(5)}, {rl.arm_for("gadgets#2894")})
-        n = sum(rl.arm_for("repo%d#%d" % (i % 7, i)) == "control" for i in range(1000))
-        self.assertTrue(150 <= n <= 250, n)
-
-
-def ev(i, days_ago=1, human=True, kind="ship"):
-    ts = (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"id": "e%d" % i, "ts": ts, "kind": kind, "key": "r#%d" % i, "repo": "r", "pr": i,
-            "author": "a", "sha8": "aaaaaaaa", "human": human, "proposed": "request-changes",
-            "shipped": "request-changes", "arm": None, "edit_ratio": 0.5,
-            "confirmed": [], "dropped": []}
-
-
-class Profile(Base):
-    def put_events(self, *evs):
-        self.learn.mkdir(parents=True, exist_ok=True)
+    def test_a_broken_state_softens_nothing(self):
+        self.supports(5)
+        rl.set_lesson("low", False)
+        for name in ("choices.json", "reviews.json"):
+            good = (self.learn / name).read_text()
+            for bad in ("{", "[]", '"x"', '{"off": 3}', '{"widgets#100": 3}'):
+                (self.learn / name).write_text(bad)
+                self.assertIsNone(self.soften(finding()), (name, bad))
+            (self.learn / name).write_text(good)
+        rl.set_lesson("low", True)
         with open(self.learn / "events.jsonl", "a") as f:
-            for e in evs:
-                f.write(json.dumps(e) + "\n")
+            f.write('garbage\n[1]\n"x"\n{"kind": "prepare"}\n{"kind": "ship", "key": "widgets#100"}\n')
+        self.assertEqual(self.soften(finding())["support"], 5, "a damaged line is skipped")
+        self.assertEqual(self.cli("soften", stdin="nonsense")[1], "")
+
+    def test_lesson_on_and_the_off_switch(self):
+        self.supports(5)
+        self.assertEqual(self.cli("lesson-on", "low")[0], 0)
+        self.assertEqual([self.cli("lesson-on", x)[0] for x in ("medium", "high", "")], [rl.LESSON_OFF, 2, 2])
+        os.environ["PR_REVIEW_LEARN"] = "off"
+        self.assertEqual(self.cli("lesson-on", "low")[0], rl.LESSON_OFF)
+        self.assertIsNone(self.soften(finding()))
+        self.assertEqual([x["on"] for x in json.loads(self.cli("lessons")[1])], [False, False])
+        self.assertEqual((self.lesson()["on"], self.lesson()["off"], self.lesson()["net"]), (False, False, 5))
+
+    def test_findings_that_cannot_be_ranked_soften_nothing_and_say_why(self):
+        self.supports(5)
+        self.assertEqual(self.cli("soften", stdin='["no finding"]')[:2], (1, ""))
+        self.assertIn("be ranked: jq: error", (self.learn / "errors.log").read_text())
+
+    def test_one_rated_and_one_unrated_is_no_lesson_and_no_error(self):
+        self.supports(5, severity="medium")
+        for pair in ([finding("low"), finding(None)], [finding(None), finding("medium")]):
+            self.assertIsNone(rl.highest(pair))
+            self.assertIsNone(rl.highest(pair, introduced=True))
+            self.assertIsNone(rl.soften(pair))
+            self.assertEqual(self.cli("soften", stdin=json.dumps(pair)), (0, "", ""))
+        self.assertFalse((self.learn / "errors.log").exists())
 
 
-class TestDistill(Profile):
-    """Plan test 7."""
+class Shapes(Base):
+    """The fields CONTRACT.md lists; it pins these strings."""
 
-    def stub(self, ops):
-        calls = []
-
-        def llm(prompt):
-            calls.append(prompt)
-            return json.dumps({"ops": ops})
-        llm.calls = calls
-        return llm
-
-    def test_ops_validated_and_counted_by_code(self):
-        self.put_events(ev(1), ev(2), ev(3, human=False))
-        llm = self.stub([
-            {"op": "add", "text": "One line per finding.", "target": "writer", "effect": "style",
-             "events": ["e1"], "support": 9},
-            {"op": "add", "text": "Cites a ghost.", "target": "writer", "effect": "style", "events": ["e99"]},
-            {"op": "add", "text": "Cites a watcher ship.", "target": "writer", "effect": "style",
-             "events": ["e3"]},
-            {"op": "add", "text": "Bad target.", "target": "refuter", "effect": "style", "events": ["e1"]},
-            {"op": "explode", "events": ["e1"]},
-        ])
-        out = rl.distill(llm=llm, now=NOW)
-        self.assertEqual(out["applied"], 1)
-        self.assertEqual(out["rejected"], 4)
-        p = rl.load_profile()
-        mine = [r for r in p["rules"] if r["source"] == "distill"]
-        self.assertEqual([r["text"] for r in mine], ["One line per finding."])
-        self.assertEqual(mine[0]["support"], ["e1"])  # the LLM's "support: 9" is ignored
-        self.assertEqual(rl.view(p, now=NOW)["rules"][-1]["state"], "candidate")
-        self.assertNotIn("e3", llm.calls[0])  # a watcher ship never reaches the prompt
-
-    def test_a_page_edit_during_the_call_survives_it(self):
-        self.put_events(ev(1), ev(2))
-        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
-                                   "effect": "style", "events": ["e1"]}]), now=NOW)
-        rid = rl.load_profile()["rules"][-1]["id"]
-        self.put_events(ev(3))
-
-        def llm(prompt):  # the page deletes the rule while claude thinks
-            rl.delete_rule(rid, now=NOW)
-            return json.dumps({"ops": [{"op": "support", "rule": rid, "events": ["e3"]}]})
-        out = rl.distill(llm=llm, now=NOW)
-        p = rl.load_profile()
-        self.assertEqual(out["applied"], 0)
-        self.assertNotIn(rid, [r["id"] for r in p["rules"]])
-        self.assertIn(rl.text_hash("Terse."), [t["text_hash"] for t in p["deleted"]])
-
-    def test_second_support_makes_it_active_and_the_cursor_moves(self):
-        self.put_events(ev(1))
-        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
-                                   "effect": "style", "events": ["e1"]}]), now=NOW)
-        rid = [r for r in rl.load_profile()["rules"] if r["source"] == "distill"][0]["id"]
-        self.put_events(ev(2))
-        llm = self.stub([{"op": "support", "rule": rid, "events": ["e2", "e2"]},
-                         {"op": "support", "rule": rid, "events": ["e1"]}])  # e1 is old news
-        out = rl.distill(llm=llm, now=NOW)
-        self.assertNotIn('"id": "e1"', llm.calls[0])
-        self.assertEqual(out["rejected"], 1)
-        r = [r for r in rl.view(rl.load_profile(), now=NOW)["rules"] if r["id"] == rid][0]
-        self.assertEqual((r["support"], r["state"]), (["e1", "e2"], "active"))
-
-    def test_pinned_rules_are_untouched(self):
-        rl.import_seed()
-        seed = rl.load_profile()["rules"][0]
-        self.put_events(ev(1))
-        out = rl.distill(llm=self.stub([{"op": "contradict", "rule": seed["id"], "events": ["e1"]}]), now=NOW)
-        self.assertEqual(out["rejected"], 1)
-        self.assertEqual(rl.load_profile()["rules"][0], seed)
-
-    def test_tombstoned_text_is_not_readded(self):
-        self.put_events(ev(1))
-        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
-                                   "effect": "style", "events": ["e1"]}]), now=NOW)
-        rid = [r for r in rl.load_profile()["rules"] if r["source"] == "distill"][0]["id"]
-        rl.delete_rule(rid)
-        self.put_events(ev(2))
-        out = rl.distill(llm=self.stub([{"op": "add", "text": "  terse. ", "target": "writer",
-                                         "effect": "style", "events": ["e2"]}]), now=NOW)
-        self.assertEqual((out["applied"], out["rejected"]), (0, 1))
-        self.assertFalse([r for r in rl.load_profile()["rules"] if r["source"] == "distill"])
-
-    def test_same_text_add_is_a_support(self):
-        self.put_events(ev(1))
-        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
-                                   "effect": "style", "events": ["e1"]}]), now=NOW)
-        self.put_events(ev(2))
-        rl.distill(llm=self.stub([{"op": "add", "text": "terse.", "target": "writer",
-                                   "effect": "style", "events": ["e2"]}]), now=NOW)
-        mine = [r for r in rl.load_profile()["rules"] if r["source"] == "distill"]
-        self.assertEqual([r["support"] for r in mine], [["e1", "e2"]])
-
-    def test_nothing_new_makes_no_call(self):
-        llm = self.stub([])
-        self.assertEqual(rl.distill(llm=llm, now=NOW)["events"], 0)
-        self.assertEqual(llm.calls, [])
-
-    def test_unparseable_output_changes_nothing(self):
-        self.put_events(ev(1))
-        out = rl.distill(llm=lambda p: "sorry, no json", now=NOW)
-        self.assertIn("error", out)
-        self.assertFalse((self.learn / "profile.json").exists()
-                         and rl.load_profile().get("cursor"))
+    def test_fields(self):
+        self.supports(5)
+        self.assertEqual(" ".join(self.lesson()), "id says support against net needed off on")
+        self.assertEqual(" ".join(self.soften(finding())), "id base support against")
+        d = self.stored(9)
+        rl.record_prepare(d)
+        (d / "decision/posted").write_text("https://github.com/acme/widgets/pull/9#pullrequestreview-1\n")
+        rl.record_ship(d)
+        prepare, ship = [" ".join(sorted(e)) for e in rl.read_events()[-2:]]
+        self.assertEqual(prepare, "base final key kind lesson severity sha ts url")
+        self.assertEqual(ship, "human key kind lesson proposed sha shipped ts url")
 
 
-class TestDaily(Profile):
-    """The daily subcommand: a --since-bounded distill plus its written report."""
+class Config(Base):
+    """config.env, read by lib/common.sh: what it sets, the environment beats."""
 
-    def stub(self, ops):
-        calls = []
+    def test_off_in_the_file_stops_a_direct_run(self):
+        self.supports(5)
+        self.config("PR_REVIEW_LEARN=off")
+        events = (self.learn / "events.jsonl").read_text()
+        self.assertEqual(self.cli("sync"), (0, "", ""))
+        self.assertEqual(self.cli("record", "prepare", str(self.stored(7)))[0], 0)
+        self.assertFalse(self.log.exists(), "GitHub was asked")
+        self.assertEqual((self.learn / "events.jsonl").read_text(), events)
+        self.assertEqual(self.cli("lesson-on", "low")[0], rl.LESSON_OFF)
+        self.assertFalse(self.lesson()["on"])
 
-        def llm(prompt):
-            calls.append(prompt)
-            return json.dumps({"ops": ops})
-        llm.calls = calls
-        return llm
+    def test_the_environment_beats_the_file_even_when_empty(self):
+        self.supports(5)
+        self.config("PR_REVIEW_LEARN=off")
+        for value in ("on", ""):
+            os.environ["PR_REVIEW_LEARN"] = value
+            self.assertEqual(self.cli("lesson-on", "low")[0], 0, repr(value))
+            self.assertTrue(self.lesson()["on"])
 
-    def since(self, days=2):
-        return (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    def test_the_dirs_come_from_the_file_too(self):
+        for k in ("PR_REVIEW_LEARN_DIR", "PR_REVIEW_DIR"):
+            os.environ.pop(k)
+        self.stored(1, proposed="request-changes")
+        self.config("PR_REVIEW_STATE=~/state", 'PR_REVIEW_DIR="%s"' % self.store)
+        self.assertEqual(self.cli("sync")[0], 0)
+        self.assertIn("widgets#1", (self.tmp / "home/state/learn/events.jsonl").read_text())
+        self.config("PR_REVIEW_LEARN_DIR=~/mine", "PR_REVIEW_INTENSE_DIR=/i")
+        self.assertEqual((rl.learn_dir(), rl.stores()[0]), (self.tmp / "home/mine", Path("/i")))
 
-    def report(self, out):
-        self.assertTrue(out["path"].endswith("daily/2026-10-24.md"), out)
-        return Path(out["path"]).read_text()
+    def test_a_file_that_is_refused_stops_everything_and_still_exits_0(self):
+        """It may say off, so nothing is assumed."""
+        self.supports(5)
+        self.config("PR_REVIEW_LEARN=off", mode=0o644)
+        for keep_dir in (True, False):
+            if not keep_dir:
+                os.environ.pop("PR_REVIEW_LEARN_DIR")
+            rc, out, err = self.cli("sync")
+            self.assertEqual((rc, out), (0, ""))
+            self.assertIn("readable by others", err)
+            self.assertEqual(self.cli("record", "prepare", str(self.stored(7)))[:2], (0, ""))
+            self.assertEqual(self.cli("lesson-on", "low")[0], rl.UNREADABLE)
+        self.assertFalse(self.log.exists(), "GitHub was asked")
+        self.assertFalse((self.tmp / "home").exists())
 
-    def test_since_bounds_the_batch_and_the_report_names_applied_rules(self):
-        self.put_events(ev(1, days_ago=3), ev(2, days_ago=1))
-        llm = self.stub([{"op": "add", "text": "One line per finding.", "target": "writer",
-                          "effect": "style", "events": ["e2"]}])
-        out = rl.daily(llm=llm, since=self.since(2), model="stub", now=NOW)
-        self.assertEqual((out["events"], out["applied"], out["rejected"]), (1, 1, 0))
-        self.assertNotIn('"id": "e1"', llm.calls[0])       # the older ship is outside the window
-        text = self.report(out)
-        self.assertIn("## Applied rules (1)", text)
-        self.assertIn("One line per finding.", text)
-        rid = [r for r in rl.load_profile()["rules"] if r["text"] == "One line per finding."][0]["id"]
-        self.assertIn("`%s` (add)" % rid, text)
 
-    def test_a_support_op_names_the_cited_rule(self):
-        self.put_events(ev(1))
-        rl.distill(llm=self.stub([{"op": "add", "text": "Terse.", "target": "writer",
-                                   "effect": "style", "events": ["e1"]}]), now=NOW)
-        rid = [r for r in rl.load_profile()["rules"] if r["text"] == "Terse."][0]["id"]
-        self.put_events(ev(2, days_ago=0))
-        out = rl.daily(llm=self.stub([{"op": "support", "rule": rid, "events": ["e2"]}]),
-                       since=self.since(1), model="stub", now=NOW)
-        self.assertEqual(out["applied"], 1)
-        self.assertIn("`%s` (support): Terse." % rid, self.report(out))
+class WhileOn(Base):
+    """with-lesson: a command that runs only while its lesson is on, and nothing can turn it off."""
+    PY = [sys.executable, "-c"]
 
-    def test_rejections_carry_id_text_and_reason(self):
-        self.put_events(ev(1))
-        out = rl.daily(llm=self.stub([
-            {"op": "add", "text": "Bad target.", "target": "refuter", "effect": "style", "events": ["e1"]},
-            {"op": "support", "rule": "r99", "events": ["e1"]},
-        ]), since=self.since(2), model="stub", now=NOW)
-        self.assertEqual((out["applied"], out["rejected"]), (0, 2))
-        text = self.report(out)
-        self.assertIn("## Rejected ops (2)", text)
-        self.assertIn('"Bad target."', text)
-        self.assertIn("bad target or effect", text)
-        self.assertIn("unknown rule", text)
+    def test_it_runs_the_command_and_passes_its_stdout_on(self):
+        self.supports(5)
+        self.assertEqual(self.cli("with-lesson", "low", "5", "--", *self.PY, "print('https://x/1')"), (0, "https://x/1\n", ""))
 
-    def test_errors_log_tail_is_in_the_report(self):
+    def test_a_command_that_fails_is_1_whatever_it_returned(self):
+        self.supports(5)
+        for code in (1, rl.LESSON_OFF, rl.TIMED_OUT):
+            self.assertEqual(self.cli("with-lesson", "low", "5", "--", *self.PY, "raise SystemExit(%d)" % code)[0], 1)
+        self.assertEqual(self.cli("with-lesson", "low", "5", "--", str(self.tmp / "nope"))[0], 1)
+        self.assertEqual(self.cli("with-lesson", "low", "5", "--", "sh", "-c", "kill -TERM $$")[0], rl.TIMED_OUT)
+
+    def test_a_lesson_that_is_off_and_one_that_cannot_be_read_run_nothing_and_differ(self):
+        self.supports(5)
+        ran = self.tmp / "ran"
+        attempt = ("with-lesson", "low", "5", "--", "touch", str(ran))
+        rl.set_lesson("low", False)
+        self.assertEqual(self.cli(*attempt)[:2], (rl.LESSON_OFF, ""))
+        (self.learn / "choices.json").write_text("{")
+        for args in (attempt, ("lesson-on", "low")):
+            rc, out, err = self.cli(*args)
+            self.assertEqual((rc, out), (rl.UNREADABLE, ""))
+            self.assertIn("choices.json", err)
+        os.environ["PR_REVIEW_LEARN_DIR"] = "/dev/null/x"
+        self.assertEqual(self.cli(*attempt)[0], rl.UNREADABLE)
+        self.assertFalse(ran.exists())
+
+    def test_the_lesson_cannot_be_turned_off_while_it_runs(self):
+        """The command finds the learn lock taken, and set_lesson writes only under that lock."""
+        self.supports(5)
+        attempt = ("import fcntl, sys\ntry: fcntl.flock(open(sys.argv[1], 'a'), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                   "except BlockingIOError: print('held')")
+        self.assertEqual(self.cli("with-lesson", "low", "20", "--", *self.PY, attempt, str(self.learn / "learn.lock")),
+                         (0, "held\n", ""))
+        seen, write = [], rl.write_atomic
+
+        @contextlib.contextmanager
+        def locked():
+            seen.append("lock")
+            yield
+            seen.append("unlock")
+        with mock.patch.object(rl, "locked", locked), \
+                mock.patch.object(rl, "write_atomic", lambda *a: (seen.append("write"), write(*a))):
+            rl.set_lesson("low", False)
+        self.assertEqual(seen, ["lock", "write", "unlock"])
+
+    # In both, stdout ends only once everything holding it has: a grandchild left behind would keep
+    # the caller's $(...) open, then say "late".
+    def test_the_time_limit_ends_the_command_and_what_it_started(self):
+        self.supports(5)
+        rc, out, _ = self.cli("with-lesson", "low", "1", "--", "sh", "-c", "(sleep 5; echo late) & wait")
+        self.assertEqual((rc, out), (rl.TIMED_OUT, ""))
+        rl.set_lesson("low", False)   # the lock is free again
+
+    def test_an_interrupt_ends_the_command_and_is_no_answer_either(self):
+        self.supports(5)
+        with subprocess.Popen([sys.executable, str(HERE / "review_learn.py"), "with-lesson", "low", "20", "--",
+                               "sh", "-c", "echo started; (sleep 5; echo late) & wait"],
+                              stdout=subprocess.PIPE, text=True) as p:
+            self.assertEqual(p.stdout.readline(), "started\n")
+            p.terminate()
+            self.assertEqual(p.stdout.read(), "")
+        self.assertEqual(p.returncode, rl.TIMED_OUT)
+
+    def test_an_interrupt_while_the_command_starts_ends_it_too(self):
+        self.supports(5)
+        real, started = subprocess.Popen, []
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            def popen(*a, **kw):
+                started.append(real(*a, **kw))
+                os.kill(os.getpid(), sig)
+                return started[-1]
+            with self.subTest(sig=sig), mock.patch.object(rl, "_config", dict), \
+                    mock.patch.object(rl.subprocess, "Popen", popen):
+                try:
+                    self.assertEqual(rl.run_while_on("low", 20, ["sleep", "5"]), rl.TIMED_OUT)
+                    self.assertEqual(started[-1].returncode, -signal.SIGKILL)
+                finally:
+                    started[-1].kill()
+                    started[-1].wait()
+
+    def test_a_fault_once_the_command_started_is_not_a_lesson_that_is_off(self):
+        """Ship takes "off" for proof that nothing went out."""
+        self.supports(5)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        p = mock.Mock(pid=1, returncode=None)
+        p.wait.side_effect = [RuntimeError("broke"), 0]
+        with mock.patch.object(rl, "_config", dict), mock.patch.object(rl.os, "killpg"), \
+                mock.patch.object(rl.subprocess, "Popen", return_value=p):
+            self.assertEqual(rl.main(["with-lesson", "low", "5", "--", "true"]), rl.TIMED_OUT)
+
+    def test_an_unknown_lesson_is_named_and_runs_nothing(self):
+        self.supports(5)
+        ran = self.tmp / "ran"
+        for args in (("lesson-on", "lwo"), ("with-lesson", "lwo", "5", "--", "touch", str(ran))):
+            rc, out, err = self.cli(*args)
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("'lwo' (choose from", err)
+        self.assertFalse(ran.exists())
+
+    def test_a_time_limit_that_is_no_positive_number_runs_nothing(self):
+        self.supports(5)
+        ran = self.tmp / "ran"
+        for limit in ("0", "-1", "abc", ""):
+            with self.subTest(limit=limit):
+                rc, out, err = self.cli("with-lesson", "low", limit, "--", "touch", str(ran))
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn("usage:", err)
+        self.assertFalse(ran.exists())
+
+    def test_lessons_that_cannot_be_read_are_one_line_and_exit_1(self):
+        def refused(*says):
+            rc, out, err = self.cli("lessons")
+            self.assertEqual((rc, out, err.count("\n")), (1, "", 1), err)
+            for x in says:
+                self.assertIn(x, err)
         self.learn.mkdir(parents=True, exist_ok=True)
-        (self.learn / "errors.log").write_text(
-            "".join("2026-10-24T00:00:0%dZ line %d\n" % (i % 10, i) for i in range(30)))
-        out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
-        self.assertEqual(out["errors"], 20)
-        text = self.report(out)
-        self.assertIn("line 29", text)
-        self.assertNotIn("line 9\n", text)                 # only the last 20 lines
-
-    def test_a_model_substitution_is_stated(self):
-        note = "verify tier resolved to ollama:glm-5.3-flash, not anthropic:claude-fable-5-2"
-        out = rl.daily(llm=self.stub([]), since=self.since(1), model="glm-5.3-flash",
-                       model_note=note, now=NOW)
-        self.assertEqual(out["model_note"], note)
-        text = self.report(out)
-        self.assertIn("- Model substitution: " + note, text)
-        self.assertIn("- Model: glm-5.3-flash", text)
-
-    def test_no_reachable_model_still_writes_a_report_with_the_reason(self):
-        with mock.patch.object(rl, "verify_spec", return_value=(None, None, "no verify-tier model is reachable")):
-            out = rl.daily(since=self.since(1), now=NOW)
-        self.assertIn("error", out)
-        self.assertIn("no verify-tier model is reachable", out["error"])
-        text = self.report(out)
-        self.assertIn("## Error", text)
-        self.assertIn("no verify-tier model is reachable", text)
-
-    def test_the_verify_tier_resolves_through_the_real_probe(self):
-        # No mock of verify_spec: the models.tsv `verify agent` rows and models.sh decide.
-        home = tempfile.mkdtemp()
-        env = {"PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_USE_API_KEY": "1",
-               "ANTHROPIC_API_KEY": "sk-test"}
-        with mock.patch.dict(os.environ, env, clear=True):
-            spec, model, note = rl.verify_spec()
-        self.assertEqual(spec, "anthropic:claude-fable-5-2")
-        self.assertEqual(model, "claude-fable-5-2")
-        self.assertIsNone(note)
-
-    def test_the_verify_tier_with_no_backend_says_so(self):
-        home = tempfile.mkdtemp()
-        bindir = tempfile.mkdtemp()
-        for name, body in (("claude", "echo '{\"loggedIn\": false}'"), ("agy", "exit 1")):
-            stub = os.path.join(bindir, name)
-            with open(stub, "w") as fh:
-                fh.write("#!/bin/sh\n%s\n" % body)
-            os.chmod(stub, 0o755)
-        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home}
-        with mock.patch.dict(os.environ, env, clear=True):
-            spec, model, note = rl.verify_spec()
-        self.assertIsNone(spec)
-        self.assertEqual(note, "no verify-tier model is reachable")
-
-    def test_the_verify_tier_reaches_the_ollama_row_through_the_real_probe(self):
-        # Nothing mocked: claude signed out, no agy, ollama answering. The probe has to learn
-        # which models ollama serves before the `verify agent` ollama row can be reachable.
-        home = tempfile.mkdtemp()
-        bindir = tempfile.mkdtemp()
-        for name, body in (
-                ("claude", "echo '{\"loggedIn\": false}'"),
-                ("agy", "exit 1"),
-                ("curl", 'case "$*" in *http_code*) printf 200 ;; '
-                         '*) echo \'{"data":[{"id":"glm-5.3-flash"}]}\' ;; esac')):
-            stub = os.path.join(bindir, name)
-            with open(stub, "w") as fh:
-                fh.write("#!/bin/sh\n%s\n" % body)
-            os.chmod(stub, 0o755)
-        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home,
-               "OLLAMA_API_KEY": "k-test", "REVIEW_SKILLS_CACHE": os.path.join(home, "cache")}
-        with mock.patch.dict(os.environ, env, clear=True):
-            spec, model, note = rl.verify_spec()
-        self.assertEqual((spec, model), ("ollama:glm-5.3-flash", "glm-5.3-flash"))
-        self.assertIn("fable unreachable", note)
-
-    def test_the_verify_tier_names_the_substitution_when_fable_is_unreachable(self):
-        home = tempfile.mkdtemp()
-        bindir = tempfile.mkdtemp()
-        stub = os.path.join(bindir, "claude")
-        with open(stub, "w") as fh:
-            fh.write("#!/bin/sh\necho '{\"loggedIn\": false}'\n")
-        os.chmod(stub, 0o755)
-        agy = os.path.join(bindir, "agy")
-        with open(agy, "w") as fh:
-            fh.write("#!/bin/sh\nexit 1\n")
-        os.chmod(agy, 0o755)
-        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "HOME": home}
-        fake = mock.Mock(returncode=0, stdout="ollama:glm-5.3-flash")
-        with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(rl.subprocess, "run", return_value=fake):
-            spec, model, note = rl.verify_spec()
-        self.assertEqual((spec, model), ("ollama:glm-5.3-flash", "glm-5.3-flash"))
-        self.assertIn("fable unreachable", note)
-
-    def test_an_ollama_spec_routes_through_the_direct_client(self):
-        with mock.patch.object(rl, "ollama_call", return_value="ok") as oc:
-            self.assertEqual(rl.verify_llm("ollama:glm-5.3-flash", "glm-5.3-flash")("P"), "ok")
-        oc.assert_called_once_with("P", "glm-5.3-flash")
-
-    def test_ollama_call_returns_the_result_and_reports_failures(self):
-        good = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "result": "hi"}), stderr="")
-        with mock.patch.object(rl.subprocess, "run", return_value=good):
-            self.assertEqual(rl.ollama_call("p", "m"), "hi")
-        bad = mock.Mock(returncode=2, stdout="", stderr="boom")
-        with mock.patch.object(rl.subprocess, "run", return_value=bad):
-            with self.assertRaises(RuntimeError):
-                rl.ollama_call("p", "m")
-
-    def test_a_probe_that_cannot_run_is_reported(self):
-        with mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp()}, clear=True), \
-                mock.patch.object(rl.subprocess, "run", side_effect=OSError("no bash")):
-            spec, model, note = rl.verify_spec()
-        self.assertIsNone(spec)
-        self.assertIn("could not run the model probe", note)
-
-    def test_ollama_call_runs_from_an_empty_private_dir_that_is_removed_after(self):
-        seen = {}
-
-        def fake(argv, **kw):
-            cwd = argv[-1]
-            seen["cwd"], seen["empty"] = cwd, os.listdir(cwd) == []
-            return mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "result": "x"}), stderr="")
-        with mock.patch.object(rl.subprocess, "run", side_effect=fake):
-            rl.ollama_call("p", "m")
-        self.assertTrue(seen["empty"])
-        self.assertNotEqual(seen["cwd"], tempfile.gettempdir())
-        self.assertFalse(os.path.exists(seen["cwd"]))
-
-    def test_an_ollama_error_result_raises(self):
-        err = mock.Mock(returncode=0, stdout=json.dumps({"type": "result", "is_error": True}), stderr="")
-        with mock.patch.object(rl.subprocess, "run", return_value=err):
-            with self.assertRaises(RuntimeError):
-                rl.ollama_call("p", "m")
-
-    def test_the_error_tail_reads_only_the_end_of_a_large_log(self):
-        path = os.path.join(tempfile.mkdtemp(), "errors.log")
-        with open(path, "w") as fh:
-            fh.write("old\n" * 100000 + "last\n")
-        tail = rl._error_tail(path)
-        self.assertEqual(tail[-1], "last")
-        self.assertEqual(len(tail), 20)
-
-    def test_an_empty_batch_still_writes_the_daily_file(self):
-        out = rl.daily(llm=self.stub([]), since=self.since(1), model="stub", now=NOW)
-        self.assertEqual((out["events"], out["applied"], out["rejected"]), (0, 0, 0))
-        text = self.report(out)
-        self.assertIn("- Events: 0", text)
-        self.assertIn("## Applied rules (0)", text)
-
-    def test_a_bad_since_is_refused_by_the_cli(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(rl.main(["daily", "--since", "yesterday"]), 1)
+        for text in ("{", '{"off": [], "reasons": {}}'):
+            (self.learn / "choices.json").write_text(text)
+            refused("choices.json", "must be")
+        (self.learn / "choices.json").unlink()
+        self.config("PR_REVIEW_LEARN=on", mode=0o644)
+        refused("config.env", "readable by others")
+        (self.tmp / "config.env").unlink()
+        (self.tmp / "config.env").symlink_to(self.tmp / "gone")
+        refused("config.env", "can't be read")
 
 
-class TestDecay(Profile):
-    """Plan test 8."""
+class Capture(Base):
+    def test_prepare_records_the_proposal(self):
+        d = self.stored(7, findings=[finding("low"), finding("medium"), finding("high", route="pre-existing"),
+                                     finding("high", verdict="REFUTED")])
+        rl.record_prepare(d)
+        self.assertEqual((d / "decision/proposed").read_text(), "request-changes\n")
+        e, = rl.read_events()
+        e.pop("ts")
+        self.assertEqual(e, {"kind": "prepare", "key": "widgets#7", "url": URL % 7, "sha": A, "lesson": None,
+                             "base": "request-changes", "final": "request-changes", "severity": "medium"})
 
-    def test_old_support_goes_dormant_unless_pinned(self):
-        self.put_events(*(ev(i, days_ago=200) for i in (1, 2, 3)))
-        rule = {"id": "r9", "text": "x", "target": "writer", "effect": "style", "scope": {},
-                "support": ["e1", "e2", "e3"], "contra": [], "pinned": False, "source": "distill"}
-        events = {e["id"]: e for e in rl.read_events()}
-        self.assertEqual(rl.rule_state(rule, events, NOW)[1], "dormant")
-        self.assertEqual(rl.rule_state(dict(rule, pinned=True), events, NOW)[1], "active")
+    def test_a_softened_decision_keeps_its_base(self):
+        d = self.stored(7, decision="approve", **{"lesson.json": '{"id": "low", "base": "request-changes"}'})
+        rl.record_prepare(d)
+        e, = rl.read_events()
+        self.assertEqual((e["base"], e["final"], e["lesson"]), ("request-changes", "approve", "low"))
+        self.assertEqual((d / "decision/proposed").read_text(), "approve\n")
 
-    def test_recent_support_is_active_and_contra_subtracts(self):
-        self.put_events(ev(1), ev(2), ev(3))
-        events = {e["id"]: e for e in rl.read_events()}
-        rule = {"support": ["e1", "e2"], "contra": [], "pinned": False}
-        w, state = rl.rule_state(rule, events, NOW)
-        self.assertEqual(state, "active")
-        self.assertAlmostEqual(w, 2 * 0.5 ** (1 / 60), places=6)
-        self.assertEqual(rl.rule_state(dict(rule, contra=["e3"]), events, NOW)[1], "dormant")
+    def test_changes_requested_by_hand_over_a_lesson_contradicts_it(self):
+        """--decide drops lesson.json; the prepare event still knows what the tool had proposed."""
+        d = self.stored(7, decision="approve", **{"lesson.json": '{"id": "low", "base": "request-changes"}'})
+        with mock.patch.object(rl, "utcnow", lambda: T0):
+            rl.record_prepare(d)
+        (d / "decision/lesson.json").unlink()
+        (d / "decision/decision").write_text("request-changes\n")
+        (d / "decision/posted").write_text("https://x/1\n")
+        with mock.patch.object(rl, "utcnow", lambda: T0):
+            rl.record_ship(d)
+        (self.learn / "reviews.json").write_text(json.dumps({"widgets#7": {"state": "OPEN", "reviews": [
+            {"state": "CHANGES_REQUESTED", "at": at(1), "sha": A, "url": "https://x/1"}]}}))
+        self.assertEqual(self.count()[:2], (0, 1))
 
+    def test_ship_records_who_what_and_where_once(self):
+        d = self.stored(7, decision="approve", proposed="approve", posted="https://x/1", **{"lesson.json": '{"id": "low"}'})
+        os.environ["PEER_REVIEW_SHIPPER"] = "watch"
+        rl.record_ship(d)
+        rl.record_ship(d)
+        e, = rl.read_events()
+        e.pop("ts")
+        self.assertEqual(e, {"kind": "ship", "key": "widgets#7", "sha": A, "human": False, "proposed": "approve",
+                             "shipped": "approve", "lesson": "low", "url": "https://x/1"})
 
-class TestProfileCrud(Profile):
-    """Plan test 11 at module level; the HTTP routes reuse these in phase 2."""
-
-    def test_update_bumps_version_writes_history_and_pins(self):
-        rl.import_seed()
-        p = rl.load_profile()
-        rid = p["rules"][0]["id"]
-        rl.update_rule(rid, text="One-line body.")
-        q = rl.load_profile()
-        self.assertEqual(q["version"], p["version"] + 1)
-        self.assertTrue((self.learn / "history" / ("profile-v%d.json" % q["version"])).exists())
-        self.assertEqual((q["rules"][0]["text"], q["rules"][0]["pinned"], q["rules"][0]["source"]),
-                         ("One-line body.", True, "user"))
-
-    def test_delete_tombstones(self):
-        rl.import_seed()
-        r = rl.load_profile()["rules"][0]
-        rl.delete_rule(r["id"])
-        p = rl.load_profile()
-        self.assertEqual(p["rules"], [])
-        self.assertEqual(p["deleted"][0]["text_hash"], rl.text_hash(r["text"]))
-
-    def test_unknown_id_raises_keyerror(self):
-        with self.assertRaises(KeyError):
-            rl.update_rule("r404", pinned=True)
-        with self.assertRaises(KeyError):
-            rl.delete_rule("r404")
-
-
-class TestSeed(Profile):
-    """Plan test 12."""
-
-    def test_imported_once_pinned(self):
-        rl.import_seed()
-        p = rl.load_profile()
-        (r,) = p["rules"]
-        self.assertEqual((r["pinned"], r["source"], r["target"], r["state"]),
-                         (True, "memory:pr-review-posting-style", "writer", "active"))
-        self.assertIn("terse inline comments", r["text"])
-        rl.import_seed()
-        self.assertEqual(rl.load_profile()["version"], p["version"])
-
-    def test_a_deleted_seed_stays_deleted(self):
-        rl.import_seed()
-        rl.delete_rule(rl.load_profile()["rules"][0]["id"])
-        v = rl.load_profile()["version"]
-        rl.import_seed()
-        self.assertEqual((rl.load_profile()["version"], rl.load_profile()["rules"]), (v, []))
-
-    def test_no_seed_unless_configured(self):
-        """Nobody else has the author's Claude memory: an unset PR_REVIEW_LEARN_SEED imports
-        nothing, whatever lies under ~/.claude."""
-        home = self.tmp / "home"
-        (home / ".claude/projects/-home-x-work-skills/memory").mkdir(parents=True)
-        (home / ".claude/projects/-home-x-work-skills/memory/pr-review-posting-style.md").write_text(SEED)
-        os.environ.pop("PR_REVIEW_LEARN_SEED")
-        with mock.patch.dict(os.environ, {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}), \
-                mock.patch.object(rl, "HOME", home):
-            self.assertIsNone(rl.import_seed())
-        self.assertEqual(rl.load_profile()["rules"], [])
-
-    def test_posting_style_beside_config_is_the_default_seed(self):
-        conf = self.tmp / "config"
-        (conf / "review-skills").mkdir(parents=True)
-        (conf / "review-skills/posting-style.md").write_text(SEED)
-        os.environ.pop("PR_REVIEW_LEARN_SEED")
-        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(conf)}):
-            rl.import_seed()
-        self.assertEqual(rl.load_profile()["rules"][0]["source"], "memory:posting-style")
-
-    def test_missing_seed_file_is_fine(self):
-        self.seed.unlink()
-        rl.import_seed()
-        self.assertEqual(rl.load_profile()["rules"], [])
+    def test_hooks_are_silent_and_never_fail(self):
+        for args in (("record", "prepare", "/nope"), ("record", "ship", "/nope"), ("record",)):
+            self.assertEqual(self.cli(*args)[:2], (0, ""), args)
+        self.assertIn("/nope", (self.learn / "errors.log").read_text())
+        os.environ["PR_REVIEW_LEARN_DIR"] = "/dev/null/x"
+        self.assertEqual(self.cli("record", "prepare", str(self.stored(7)))[:2], (0, ""))
+        self.assertEqual(self.cli("sync")[:2], (0, ""))
 
 
-class TestWriteBody(Base):
-    """Plan test 9."""
+class Sync(Base):
+    def gh(self, **prs):
+        """pr=(state, *(review state, minute, login))"""
+        os.environ["STUB_PRS"] = json.dumps({"widgets#" + k[1:]: {"state": v[0], "reviews": {"nodes": [
+            {"state": s, "submittedAt": at(m), "url": "https://x/%s-%d" % (k, m), "author": {"login": who},
+             "commit": {"oid": A}} for s, m, who in v[1:]]}} for k, v in prs.items()})
 
-    FINDINGS = [F_A, F_B, F_R]
+    def sync(self, now=None):
+        self.log.write_text("")
+        said = rl.sync(now=now)
+        self.asked = self.log.read_text().splitlines()
+        return said
 
-    @staticmethod
-    def write(*args, inline=(rl.marker(F_A), rl.marker(F_B))):
-        """TEMPLATE's findings each have an inline comment, as review.json would say."""
-        return rl.write_body(*args, inline=inline)
+    def saved_reviews(self):
+        return json.loads((self.learn / "reviews.json").read_text())
 
-    def test_accepts_output_that_keeps_every_marker(self):
-        out = "Requesting changes at `%s`.\n\n- `lib/a.dart:10` a\n- `lib/b.dart:20` b\n" % SHA[:12]
-        text, info = self.write(TEMPLATE, self.FINDINGS, ["Terse."], "treatment", lambda p: out)
-        self.assertEqual((text, info["writer"]), (out, "llm"))
+    def test_fifty_prs_a_query(self):
+        for n in range(1, 52):
+            self.proposed(n)
+        self.sync()
+        self.assertEqual([len(c.split()) for c in self.asked], [50, 1])
 
-    def test_a_re_wrapped_marker_falls_back(self):
-        """Ship keys each inline comment on the exact `file:line` string."""
-        out = "Requesting changes at `%s`.\n\n- lib/a.dart:10 a\n- `lib/b.dart:20` b\n" % SHA[:12]
-        _, info = self.write(TEMPLATE, self.FINDINGS, [], "treatment", lambda p: out)
-        self.assertEqual(info["writer"], "template")
+    def test_only_the_owners_reviews_are_kept(self):
+        self.proposed(1)
+        self.gh(p1=("OPEN", ("APPROVED", 5, "me"), ("CHANGES_REQUESTED", 6, "someone")))
+        self.sync()
+        self.assertEqual(self.saved_reviews()["widgets#1"]["reviews"],
+                         [{"state": "APPROVED", "at": at(5), "sha": A, "url": "https://x/p1-5"}])
+        self.assertEqual(self.count()[:2], (1, 0))
 
-    def test_off_diff_detail_must_survive_verbatim(self):
-        tmpl = body(F_A, full=[F_C])
-        keep = tmpl.replace("Requesting changes", "Changes requested")
-        on_diff = [rl.marker(F_A)]
-        _, info = self.write(tmpl, [F_A, F_C], [], "treatment", lambda p: keep, inline=on_diff)
-        self.assertEqual(info["writer"], "llm")
-        for cut in (rl.quiet(F_C["repro"]), "never closed"):
-            _, info = self.write(tmpl, [F_A, F_C], [], "treatment", lambda p: keep.replace(cut, "x"),
-                                 inline=on_diff)
-            self.assertEqual(info["writer"], "template", cut)
-            self.assertIn(F_C["id"], info["fallback"])
+    def test_approved_and_merged_between_two_ticks_is_captured_then_final(self):
+        self.proposed(1)
+        self.gh(p1=("OPEN",))
+        self.sync()
+        self.gh(p1=("MERGED", ("APPROVED", 5, "me")))
+        self.sync()
+        self.assertEqual(self.count()[:2], (1, 0))
+        self.sync()
+        self.assertEqual(self.asked, [])
 
-    def test_one_liner_claims_may_be_reworded(self):
-        """A finding with an inline comment is a one-liner: only its marker is load-bearing."""
-        out = TEMPLATE.replace("a breaks", "a is broken")
-        _, info = self.write(TEMPLATE, self.FINDINGS, [], "treatment", lambda p: out)
-        self.assertEqual(info["writer"], "llm")
+    def test_a_closed_pr_is_asked_again_a_day_later(self):
+        self.proposed(1)
+        self.gh(p1=("CLOSED",))
+        self.sync(now=T0)
+        self.sync(now=T0 + timedelta(hours=23))
+        self.assertEqual(self.asked, [])
+        self.sync(now=T0 + timedelta(hours=25))
+        self.assertEqual(self.asked, ["widgets#1"])
 
-    def test_a_missing_marker_falls_back_to_the_template(self):
-        out = "Requesting changes at `%s`.\n\n- `lib/a.dart:10` a\n" % SHA[:12]
-        text, info = self.write(TEMPLATE, self.FINDINGS, [], "treatment", lambda p: out)
-        self.assertEqual((text, info["writer"]), (TEMPLATE, "template"))
-        self.assertIn("lib/b.dart:20", info["fallback"])
+    def test_the_first_run_backfills_from_the_stores_and_the_second_adds_nothing(self):
+        d = self.stored(1, findings=[finding("medium", security=None)], proposed="request-changes")
+        os.utime(d / "decision/proposed", (T0.timestamp(),) * 2)
+        (d / "decision/decision").write_text("approve\n")     # by hand, later
+        self.stored(2, why="approve: set by hand", decision="approve")
+        self.gh(p1=("OPEN", ("APPROVED", 5, "me")))
+        self.sync()
+        self.assertEqual(self.count("medium")[:2], (1, 0))
+        self.assertEqual([(e["key"], e["ts"]) for e in rl.read_events()], [("widgets#1", at(0))])
+        before = [(self.learn / n).read_text() for n in ("events.jsonl", "reviews.json")]
+        self.sync()
+        self.assertEqual(before, [(self.learn / n).read_text() for n in ("events.jsonl", "reviews.json")])
 
-    def test_one_of_a_shared_marker_missing_falls_back(self):
-        tmpl = body(F_A, F_A2)
-        out = "Requesting changes at `%s`.\n- `lib/a.dart:10` a\n" % SHA[:12]
-        text, info = self.write(tmpl, [F_A, F_A2], [], "treatment", lambda p: out)
-        self.assertEqual(info["writer"], "template")
+    def test_a_re_review_does_not_lose_the_backfilled_proposal(self):
+        self.stored(1, proposed="request-changes")
+        self.sync()
+        rl.record_prepare(self.stored(1, sha=B, proposed="request-changes"))
+        self.sync()
+        self.assertEqual([e["sha"] for e in rl.read_events()], [A, B])
 
-    def test_bare_at_user_is_quieted(self):
-        out = "Requesting changes at `%s` @carol _@bob_ me@x.io.\n- (`lib/a.dart:10`) (`lib/b.dart:20`)\n" % SHA[:12]
-        text, _ = self.write(TEMPLATE, self.FINDINGS, [], "treatment", lambda p: out)
-        self.assertIn("@⁠carol", text)
-        self.assertIn("_@⁠bob_", text)
-        self.assertIn("me@x.io", text)
-        self.assertEqual(rl.quiet(rl.quiet("@a")), rl.quiet("@a"))
+    def test_gh_down_keeps_the_file_and_exits_0(self):
+        self.proposed(1)
+        self.gh(p1=("OPEN", ("APPROVED", 5, "me")))
+        self.sync()
+        before = (self.learn / "reviews.json").read_text()
+        os.environ["STUB_DOWN"] = "1"
+        rc, out, err = self.cli("sync")
+        self.assertEqual((rc, out), (0, ""))
+        self.assertIn("GitHub did not answer", err)
+        self.assertEqual((self.learn / "reviews.json").read_text(), before)
 
-    def test_control_arm_gets_an_empty_rules_block(self):
-        seen = []
-        self.write(TEMPLATE, self.FINDINGS, ["Terse."], "control", lambda p: seen.append(p) or TEMPLATE)
-        self.write(TEMPLATE, self.FINDINGS, ["Terse."], "treatment", lambda p: seen.append(p) or TEMPLATE)
-        self.assertNotIn("Terse.", seen[0])
-        self.assertIn("Terse.", seen[1])
+    def test_chunks_after_the_budget_are_not_asked_and_are_counted(self):
+        for n in range(1, 4):
+            self.proposed(n)
+        clock, asked = [0], []
 
-    def test_fenced_output_is_unwrapped(self):
-        out = "```markdown\n" + TEMPLATE + "```\n"
-        text, info = self.write(TEMPLATE, self.FINDINGS, [], "treatment", lambda p: out)
-        self.assertEqual((text.strip(), info["writer"]), (TEMPLATE.strip(), "llm"))
+        def ask(urls, timeout):
+            asked.append(timeout)
+            clock[0] += 30
+            return {}
+        with mock.patch.object(rl, "CHUNK", 1), mock.patch.object(rl, "_ask", ask), \
+                mock.patch.object(rl.time, "monotonic", lambda: clock[0]):
+            said = rl.sync()
+        self.assertEqual(asked, [40, 10])
+        self.assertIn("did not answer 1 of 3 requests", said)
 
-    def test_a_suggestion_block_or_lost_sha_falls_back(self):
-        for out in (TEMPLATE + "\n```suggestion\nx\n```\n", TEMPLATE.replace(SHA[:12], "")):
-            text, info = self.write(TEMPLATE, self.FINDINGS, [], "treatment", lambda p: out)
-            self.assertEqual(info["writer"], "template", out)
+    def test_a_gh_that_hangs_is_cut_off(self):
+        self.proposed(1)
+        os.environ["STUB_HANG"] = "1"
+        with mock.patch.object(rl, "BUDGET", .5):   # left to finish, the stub would answer
+            said = rl.sync()
+        self.assertIn("did not answer 1 of 1 requests", said)
 
-    def test_llm_failure_falls_back(self):
-        def boom(p):
-            raise RuntimeError("no claude")
-        text, info = self.write(TEMPLATE, self.FINDINGS, [], "treatment", boom)
-        self.assertEqual((text, info["writer"]), (TEMPLATE, "template"))
+    def test_a_sync_that_breaks_says_so_and_exits_0(self):
+        """The watcher takes a silent sync for one that worked, and leaves it for a day."""
+        self.proposed(1)
+        (self.learn / "reviews.json").write_text(json.dumps({"widgets#1": {"state": "CLOSED", "asked": "garbage"}}))
+        rc, out, err = self.cli("sync")
+        self.assertEqual((rc, out), (0, ""))
+        self.assertIn("the lessons sync broke: ", err)
+        self.assertIn("sync: ", (self.learn / "errors.log").read_text())
 
-    def test_write_body_dir_uses_active_writer_rules_and_records_learn_json(self):
-        rl.import_seed()
-        d = self.review(pr=7, repo="gadgets")
-        seen = []
-        arm = rl.arm_for("gadgets#7")
-        rl.write_body_dir(d, llm=lambda p: seen.append(p) or TEMPLATE)
-        learn = json.loads((d / "decision" / "learn.json").read_text())
-        self.assertEqual((learn["arm"], learn["writer"]), (arm, "llm"))
-        self.assertEqual(learn["profile_version"], rl.load_profile()["version"])
-        self.assertEqual("terse inline comments" in seen[0], arm == "treatment")
+    def test_a_repo_that_is_gone_does_not_hold_back_the_others(self):
+        self.proposed(1)
+        self.proposed(2)
+        self.gh(p2=("OPEN", ("APPROVED", 5, "me")))
+        self.sync()
+        self.assertEqual(list(self.saved_reviews()), ["widgets#2"])
 
-    def test_write_body_dir_reads_inline_markers_from_review_json(self):
-        d = self.review()
-        (d / "decision" / "review.json").write_text(json.dumps(
-            {"body": TEMPLATE, "comments": [{"path": "lib/a.dart", "line": 10, "marker": "`lib/a.dart:10`"}]}))
-        for old, writer in (("a breaks", "llm"), ("b breaks", "template")):
-            (d / "decision" / "body.md").write_text(TEMPLATE)
-            rl.write_body_dir(d, llm=lambda p: TEMPLATE.replace(old, "it is broken"))
-            self.assertEqual(json.loads((d / "decision" / "learn.json").read_text())["writer"], writer, old)
-        (d / "decision" / "review.json").unlink()
-        rl.write_body_dir(d, llm=lambda p: TEMPLATE.replace("a breaks", "it is broken"))
-        self.assertEqual(json.loads((d / "decision" / "learn.json").read_text())["writer"], "template")
-
-    def test_write_body_dir_runs_before_decide_rewrites_the_decision(self):
-        """freeze() order on `--decide request-changes` over an approve: body.md is new, the
-        decision file still says approve until after the writer."""
-        d = self.review(decision="approve", text=TEMPLATE)
-        out = TEMPLATE + "\nThanks.\n"
-        rl.write_body_dir(d, llm=lambda p: out)
-        self.assertEqual((d / "decision" / "body.md").read_text(), out)
-
-
-class TestClaudeCredentials(unittest.TestCase):
-    """claude() runs the CLI the way the probe does: config.env loaded, anthropic_env applied."""
-
-    def run_claude(self, config_lines, env_extra=None):
-        with tempfile.TemporaryDirectory() as d:
-            stub = Path(d) / "claude"
-            stub.write_text('#!/bin/sh\nprintf \'{"type":"result","result":"%s|%s"}\' '
-                            '"${ANTHROPIC_API_KEY:-none}" "${CLAUDE_CONFIG_DIR:-none}"\n')
-            stub.chmod(0o755)
-            cfg = Path(d) / "config.env"
-            cfg.write_text("\n".join(config_lines) + "\n")
-            cfg.chmod(0o600)
-            env = {"PATH": os.environ["PATH"], "HOME": d, "PR_REVIEW_LEARN_CLAUDE": str(stub),
-                   "REVIEW_SKILLS_CONFIG": str(cfg)}
-            env.update(env_extra or {})
-            with mock.patch.dict(os.environ, env, clear=True):
-                return rl.claude("p", "m", "medium", 30), d
-
-    def test_a_key_that_only_config_env_holds_reaches_the_call(self):
-        out, _ = self.run_claude(["ANTHROPIC_USE_API_KEY=1", "ANTHROPIC_API_KEY=sk-from-config"])
-        self.assertEqual(out, "sk-from-config|none")
-
-    def test_the_claude_config_dir_from_config_env_reaches_the_call(self):
-        with tempfile.TemporaryDirectory() as cdir:
-            out, _ = self.run_claude(["REVIEW_CLAUDE_CONFIG_DIR=%s" % cdir])
-        self.assertEqual(out, "none|%s" % cdir)
-
-    def test_an_exported_key_is_stripped_without_the_opt_in(self):
-        out, _ = self.run_claude([], {"ANTHROPIC_API_KEY": "sk-exported"})
-        self.assertEqual(out, "none|none")
-
-    def test_an_opt_in_without_a_key_fails_the_call(self):
-        with self.assertRaises(RuntimeError):
-            self.run_claude(["ANTHROPIC_USE_API_KEY=1"])
-
-
-class TestEffortClamp(unittest.TestCase):
-    """default_llm passes claude the effort lib/common.sh's clamp_effort allows: low and medium
-    through, anything higher (or unknown) as medium."""
-
-    def effort_passed(self, requested):
-        with tempfile.TemporaryDirectory() as d:
-            stub = Path(d) / "claude"
-            stub.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --effort ] && echo "$2" > "$0.effort"; shift; done\n'
-                            'echo \'{"type":"result","result":"ok"}\'\n')
-            stub.chmod(0o755)
-            env = {"PR_REVIEW_LEARN_CLAUDE": str(stub)}
-            if requested is not None:
-                env["PR_REVIEW_LEARN_EFFORT"] = requested
-            with mock.patch.dict(os.environ, env):
-                rl.default_llm("write")("prompt")
-            return (Path(d) / "claude.effort").read_text().strip()
-
-    def test_low_and_medium_pass_through(self):
-        self.assertEqual(self.effort_passed("low"), "low")
-        self.assertEqual(self.effort_passed("medium"), "medium")
-
-    def test_default_is_medium(self):
-        self.assertEqual(self.effort_passed(None), "medium")
-
-    def test_higher_or_unknown_becomes_medium(self):
-        for e in ("high", "xhigh", "max", "bogus"):
-            self.assertEqual(self.effort_passed(e), "medium", e)
-
-    def test_one_source(self):
-        """No second allowlist: the Python names no effort level of its own."""
-        src = (HERE / "review_learn.py").read_text()
-        self.assertNotIn('("low", "medium")', src)
+    def test_no_command_writes_to_github(self):
+        self.supports(5)
+        d = str(self.stored(7, posted="https://x/1"))
+        for args in (("record", "prepare", d), ("record", "ship", d), ("sync",), ("soften",), ("lesson-on", "low"),
+                     ("with-lesson", "low", "5", "--", "true"), ("lessons",)):
+            self.assertEqual(self.cli(*args, stdin=json.dumps([finding()]))[0], 0, args)
+        rl.set_lesson("low", False)
+        rl.set_reason("widgets#100", "not-read")
+        self.assertEqual([x for x in self.log.read_text().splitlines() if x.startswith("WRITE")], [])
 
 
 if __name__ == "__main__":

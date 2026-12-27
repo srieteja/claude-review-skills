@@ -22,7 +22,7 @@ sequenceDiagram
     P->>A: MODE=prepare, sha = reviewed head
     A-->>P: STATUS=prepared → decision/ = fix
   else CONFIRMED otherwise
-    P-->>P: decision/ = request-changes + body.md
+    P-->>P: decision/ = request-changes + body.md, or approve with notes when a lesson covers every finding
   end
   U->>P: <N> --ship
   alt fix
@@ -45,6 +45,8 @@ sequenceDiagram
 | A fix author's fix that autofix refuses falls back to request-changes; `stale`/`exists:` don't | A refused patch (ungated file, red tests) still leaves CONFIRMED findings the author should hear about. A moved head or an existing fix PR means this run's decision is already wrong or already made. | — |
 | Post approve/request-changes with `gh api … reviews -f commit_id=SHA`, once, guarded by `posted` | `gh pr review` has no `commit_id`, so an approval would land on whatever the head is by then. The marker makes a re-run of ship report `exists:` rather than post twice. | `gh pr review --approve`. |
 | Prepare clears `decision/` and `autofix/` in both stores and sets the old report aside | The engine can change between runs, so an earlier decision in the other store would still be shippable. With no `meta.json`, an older clean report would be read as this run's. | Clearing only the chosen store: mutation-checked, it lets a stale approve ship. |
+| A lesson turns request-changes into approve with notes at 5 net cases, counted by code from the owner's GitHub reviews | A severity the owner lets through on five more PRs than they block no longer blocks by itself. High, unrated, possibly-security and incomplete reviews stay as they are, and any failure leaves the decision as it was. Accepted, Srie Teja, 2026-12-27. | — |
+| Ship re-checks that the lesson is still on (`STATUS=lesson-off`, or `STATUS=lesson-unreadable` when that can't be read): once before anything goes out, then at the post, which holds the learn lock while it runs | Turning a lesson off should reach the approvals it already made, up to the post itself. The first check holds the side lanes too. The post has a time limit, since turning a lesson off waits for it; one that ran out may have arrived, so it is `STATUS=unknown` and is not sent again until someone looks. Every post is marked `unknown` before it goes, and the mark is cleared only once the review is known to be out or was never sent: `gh` fails the same way for a refusal as for an answer lost on the way back, so after either someone looks first. `--decide` makes the choice the owner's, so it needs no lesson. Accepted, Srie Teja, 2026-12-27. | The first check alone. |
 | `decision` file written last | Ship reads a decision only once `sha` and `body.md` are in place, so an interrupted prepare can't ship an empty review. | — |
 | Shared `confirmed.jq` for the findings text | autofix's fix-PR body and the change-request body list CONFIRMED findings with the same `@`-quieting. One definition means one place to fix a mention leak. | — |
 | Extend `autofix.sh` with `AUTOFIX_MODE`, don't fork it | One pipeline, one set of guards, one test suite. An unattended caller runs the unset mode, so the ship-readiness fixes below reach it too. | Copying it into peer-review means two copies of the gate to keep in sync. |

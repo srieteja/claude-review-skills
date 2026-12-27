@@ -91,6 +91,7 @@ Return your findings as this call's structured output, matching its JSON schema.
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -115,6 +116,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 Your structured output is that object and nothing else.
 === fprompt-agy.c01
@@ -207,6 +211,7 @@ Return your findings as this call's structured output, matching its JSON schema.
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -231,6 +236,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 Your structured output is that object and nothing else.
 === fprompt-agy.c02
@@ -323,6 +331,7 @@ Return your findings as this call's structured output, matching its JSON schema.
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -347,6 +356,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 Your structured output is that object and nothing else.
 === fprompt-agy.c03
@@ -439,6 +451,7 @@ Return your findings as this call's structured output, matching its JSON schema.
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -463,6 +476,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 Your structured output is that object and nothing else.
 === fprompt-agy.c04
@@ -555,6 +571,7 @@ Return your findings as this call's structured output, matching its JSON schema.
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -579,6 +596,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 Your structured output is that object and nothing else.
 === fprompt-agy.t01
@@ -695,6 +715,7 @@ Return your findings as this call's structured output, matching its JSON schema.
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -719,6 +740,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 Your structured output is that object and nothing else.
 === fprompt-claude.anthropic._cross
@@ -814,6 +838,7 @@ Write your findings to <WORK>/slices/anthropic._cross.json as JSON, and write no
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -838,6 +863,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.anthropic.c01
@@ -930,6 +958,7 @@ Write your findings to <WORK>/slices/anthropic.c01.json as JSON, and write nothi
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -954,6 +983,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.anthropic.c02
@@ -1046,6 +1078,7 @@ Write your findings to <WORK>/slices/anthropic.c02.json as JSON, and write nothi
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -1070,6 +1103,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.anthropic.c03
@@ -1162,6 +1198,7 @@ Write your findings to <WORK>/slices/anthropic.c03.json as JSON, and write nothi
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -1186,6 +1223,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.anthropic.c04
@@ -1278,6 +1318,7 @@ Write your findings to <WORK>/slices/anthropic.c04.json as JSON, and write nothi
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -1302,6 +1343,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.anthropic.t01
@@ -1418,6 +1462,7 @@ Write your findings to <WORK>/slices/anthropic.t01.json as JSON, and write nothi
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -1442,6 +1487,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === prompt.agy.c01-F1
