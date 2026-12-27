@@ -65,6 +65,7 @@ cmd_install() {
 # show_models <preset>: one line of what that preset resolves to, or why nothing does.
 show_models() {
   local flag=""
+  models_table || return 1
   if resolve_models "$1" 2>/dev/null; then
     [ "$SAME_FAMILY" = 0 ] || flag="  (same family as a finder: weaker refutation$(refuter_why))"
     printf '  %-8s %s -> refuted by %s%s\n' "$1" "$RESOLVED_FINDERS" "$RESOLVED_REFUTER" "$flag"

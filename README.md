@@ -65,7 +65,10 @@ To choose models yourself:
 
 - **`manual`:** skips the probes and takes the first rows.
 - **Pins:** set `PR_REVIEW_FINDERS`, `PR_REVIEW_REFUTER`, `PR_REVIEW_INTENSE_FINDERS` or `PR_REVIEW_INTENSE_REFUTER`. A pin is used as written.
+- **Your own table:** `REVIEW_SKILLS_MODELS_TSV=<file>` reads another file in the format of `lib/models.tsv`, for every preset. It is taken from the environment only, not from `config.env`, and a file that can't be read fails the run.
 - **Refuter order:** the default chain is the preset's *reachable* refuter rows in table order (agy, then ollama, then claude opus), tried within one run. It is built only when none of `PR_REVIEW_REFUTER`, `PR_REVIEW_GEMINI_MODEL`, `PR_REVIEW_CROSS` (intense `--cross`) or `PR_REVIEW_REFUTER_CHAIN` is set and `PR_REVIEW_REFUTER_FALLBACK` is unset. An explicit `PR_REVIEW_REFUTER_CHAIN` (space-separated `transport:model` specs) wins.
+
+The table also holds a `gate` preset, for programs built on this one; no review here uses it. Its transports are `ollama`, `ollama-b` (ollama.com with a second key of the caller's), `anthropic` and `gemini-api`. The caller reads the rows best first and supplies those keys itself.
 
 ```text
 $ review-skills models          # claude only

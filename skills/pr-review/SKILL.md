@@ -81,7 +81,7 @@ The profile's `## Reviewer prompt` section is added to each finder prompt, with 
 
 - **It is never posted** (neither `--post` nor `--inline` sends it).
 - It has read no source: nothing in it is a finding, and where it and the review disagree, trust the review.
-- `--no-brief` skips it; a failed brief never fails the review. Cached per head SHA, prompt and model.
+- `--no-brief` skips it; `PR_REVIEW_BRIEF=0` (config file or environment) skips it for every run, and with it the diagram check. A failed brief never fails the review. Cached per head SHA, prompt and model.
 - `PR_REVIEW_BRIEF_MODEL` (default `claude-sonnet-5-5`), `PR_REVIEW_BRIEF_EFFORT` (`medium`), `PR_REVIEW_BRIEF_BUDGET_USD` (`1.00`, runaway guard). `PR_REVIEW_CHUNK_BYTES` (slice size) is the real cost control.
 
 ## Refuting on its own

@@ -1151,6 +1151,18 @@ PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" PR_REVIEW_DIAGRAM=0 STUB_DIAGRAM=
 check "PR_REVIEW_DIAGRAM=0 keeps the explainer" grep -q 'subgraph S §1' "$BRIEF"
 check "PR_REVIEW_DIAGRAM=0 checks nothing, repairs nothing" \
   bash -c "! ls '$DIAG'.* 2>/dev/null && ! ls '$STUB_LOG'/claude-repair.* 2>/dev/null"
+# PR_REVIEW_BRIEF=0 turns the brief (and so the diagram check) off by configuration, no flag.
+rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"
+PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" PR_REVIEW_BRIEF=0 "$HERE/pr-review.sh" "$PIN_PR" \
+  --sonnet --no-cache > "$SANDBOX/run6b.log" 2>&1 || true
+check "PR_REVIEW_BRIEF=0 fires no brief call" nolog claude-brief
+check "PR_REVIEW_BRIEF=0 is reported, not silent" grep -qF 'brief skipped (PR_REVIEW_BRIEF=0)' "$SANDBOX/run6b.log"
+check "PR_REVIEW_BRIEF=0 checks no diagram" bash -c "! grep -q 'diagram' '$SANDBOX/run6b.log'"
+rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"
+PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" PR_REVIEW_BRIEF=1 "$HERE/pr-review.sh" "$PIN_PR" \
+  --sonnet --no-cache > "$SANDBOX/run6c.log" 2>&1 || true
+check "PR_REVIEW_BRIEF=1 keeps the brief" bash -c "! grep -q 'brief skipped' '$SANDBOX/run6c.log'"
+check "PR_REVIEW_BRIEF=1 fires the brief call" every claude-brief '^arg=claude-sonnet-5-5$'
 
 # ---------------------------------------------------------------- test-only PR
 # Every code file of PR 8 lives under tests/. When tests were excluded outright, stage 1

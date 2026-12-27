@@ -188,8 +188,19 @@ check "  with a tag dropped" fam ollama:gpt-oss:120b gpt
 
 echo "the gate preset"
 gate_rows() { env -i PATH="$PATH" HOME=/h bash -c '. "$1"; _rows gate gate | tr "\n" " "' _ "$HERE/common.sh"; }
-check "gate rows, best first: ollama, then claude opus@medium, then gemini-api" \
-  test "$(gate_rows)" = "ollama:deepseek-v4.1-flash anthropic:claude-opus-5-5@medium gemini-api:gemini-3.8-flash "
+check "gate rows, best first: ollama, its second key, then claude opus@medium, then gemini-api" \
+  test "$(gate_rows)" = "ollama:deepseek-v4.1-flash ollama-b:deepseek-v4.1-flash anthropic:claude-opus-5-5@medium gemini-api:gemini-3.8-flash "
+
+echo "another table"
+printf 'gate\tgate\tollama:other\n' > "$SB/other.tsv"
+check "REVIEW_SKILLS_MODELS_TSV names the table to read" \
+  test "$(env -i PATH="$PATH" HOME=/h REVIEW_SKILLS_MODELS_TSV="$SB/other.tsv" bash -c '. "$1"; _rows gate gate' _ "$HERE/common.sh")" = "ollama:other"
+fresh
+out="$(res regular "${ALL[@]}" REVIEW_SKILLS_MODELS_TSV="$SB/gone.tsv" 2>&1)" && rc=0 || rc=$?
+check "one that can't be read: fails" test "$rc" -ne 0
+check "  naming the variable and the path" sh -c 'printf "%s" "$1" | grep -qF "REVIEW_SKILLS_MODELS_TSV" && printf "%s" "$1" | grep -qF "$2"' _ "$out" "$SB/gone.tsv"
+check "  not advising a sign-in" sh -c '! printf "%s" "$1" | grep -q "sign claude in"' _ "$out"
+check "  a directory the same" sh -c 'printf "%s" "$1" | grep -qF "REVIEW_SKILLS_MODELS_TSV"' _ "$(res regular "${ALL[@]}" REVIEW_SKILLS_MODELS_TSV="$SB" 2>&1)"
 
 echo "the verify tier (the daily learn job)"
 verify_rows() { env -i PATH="$PATH" HOME=/h bash -c '. "$1"; _rows verify agent | tr "\n" " "' _ "$HERE/common.sh"; }

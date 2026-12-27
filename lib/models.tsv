@@ -3,7 +3,8 @@
 # at most two. The refuter is the best reachable row of a family no finder is from; a second
 # finder that would leave no such refuter is dropped.
 # The gate preset (role gate) is not resolved here: a caller reads its rows best-first
-# (_rows gate gate) and takes the first it can reach.
+# (_rows gate gate) and takes the first it can reach. The ollama-b transport is ollama.com with
+# the caller's second key.
 # The verify tier (role agent) is read by the daily learn job (peer-review/review_learn.py,
 # verify_spec): fable when anthropic is reachable, else glm-5.3-flash over the direct ollama client.
 # The brief and autofix rows have no reader yet: pr-review.sh takes the brief model from
@@ -24,6 +25,7 @@ intense	refuter	agy:gemini-4-hydrogen-high
 intense	refuter	ollama:glm-5.3-flash
 intense	refuter	anthropic:claude-sonnet-5-5
 gate	gate	ollama:deepseek-v4.1-flash
+gate	gate	ollama-b:deepseek-v4.1-flash
 gate	gate	anthropic:claude-opus-5-5@medium
 gate	gate	gemini-api:gemini-3.8-flash
 brief	brief	agy:gemini-4-hydrogen-high

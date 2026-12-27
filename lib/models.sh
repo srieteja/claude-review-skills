@@ -13,7 +13,16 @@
 #
 # Targets bash 3.2 (macOS system bash).
 
-MODELS_TSV="$(dirname "${BASH_SOURCE[0]}")/models.tsv"
+# REVIEW_SKILLS_MODELS_TSV names another table. From the environment only: this line runs before
+# config.env is read.
+MODELS_TSV="${REVIEW_SKILLS_MODELS_TSV:-$(dirname "${BASH_SOURCE[0]}")/models.tsv}"
+# models_table: returns 1, naming the table, unless it can be read.
+models_table() {
+  [ ! -r "$MODELS_TSV" ] || [ -d "$MODELS_TSV" ] || return 0
+  printf 'review-skills: cannot read the model table %s%s\n' \
+    "${REVIEW_SKILLS_MODELS_TSV:+REVIEW_SKILLS_MODELS_TSV names: }" "$MODELS_TSV" >&2
+  return 1
+}
 models_cache() { printf '%s' "${REVIEW_SKILLS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/review-skills}"; }
 
 # model_family <transport:model[@effort]>: anthropic, google, or the model name's first word.
@@ -89,7 +98,7 @@ _spec_reachable() {
 }
 
 # _rows <preset> <role>: that preset's specs for the role, best first.
-_rows() { awk -F'\t' -v p="$1" -v r="$2" '$1 == p && $2 == r { print $3 }' "$MODELS_TSV"; }
+_rows() { models_table || return 1; awk -F'\t' -v p="$1" -v r="$2" '$1 == p && $2 == r { print $3 }' "$MODELS_TSV"; }
 
 # resolve_models <regular|intense>: sets RESOLVED_FINDERS (space-separated specs),
 # RESOLVED_REFUTER, SAME_FAMILY (1: the refuter shares a family with a finder), CLAUDE_OK
@@ -98,10 +107,11 @@ _rows() { awk -F'\t' -v p="$1" -v r="$2" '$1 == p && $2 == r { print $3 }' "$MOD
 #   regular  PR_REVIEW_FINDERS, else PR_REVIEW_TRANSPORT/S1_MODEL (alias OPUS_MODEL)/S1_EFFORT;
 #            PR_REVIEW_REFUTER, else agy:$PR_REVIEW_GEMINI_MODEL
 #   intense  PR_REVIEW_INTENSE_FINDERS, PR_REVIEW_INTENSE_REFUTER
-# Returns 1, naming every way in, when no finder is reachable.
+# Returns 1, naming every way in, when no finder is reachable, or the table when it can't be read.
 resolve_models() {
   local fpin rpin max spec t seen=" " n=0
   MODELS_SILENT=""
+  models_table || return 1
   case "$1" in
     regular)
       fpin="${PR_REVIEW_FINDERS:-}"
