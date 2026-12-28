@@ -534,7 +534,7 @@ class WhileOn(Base):
         for args in (("lesson-on", "lwo"), ("with-lesson", "lwo", "5", "--", "touch", str(ran))):
             rc, out, err = self.cli(*args)
             self.assertEqual((rc, out), (2, ""))
-            self.assertIn("'lwo' (choose from", err)
+            self.assertIn("invalid choice: 'lwo'", err)
         self.assertFalse(ran.exists())
 
     def test_a_time_limit_that_is_no_positive_number_runs_nothing(self):
