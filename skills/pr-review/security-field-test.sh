@@ -8,6 +8,7 @@ D="$(mktemp -d "${TMPDIR:-/tmp}/security-field-test.XXXXXX")"; trap 'rm -rf "$D"
 export REVIEW_SKILLS_CONFIG=/nonexistent/review-skills-config REVIEW_SKILLS_MODELS=manual TMPDIR="$D" \
        PR_REVIEW_DIR="$D/reviews" REVIEW_SKILLS_LOCK_DIR="$D/locks" STUB_LOG="$D"
 . "$HERE/test-fixture.sh"
+fixture_doctrine "$D/SOUL.md"
 fixture_repo "$D/fixture"
 fail=0
 check() { desc="$1"; shift; if "$@" >/dev/null 2>&1; then printf '  \033[32m✓\033[0m %s\n' "$desc"
