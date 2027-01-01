@@ -13,6 +13,59 @@
 # `repo view --json nameWithOwner [-q ...]` and `api user [-q ...]`, logging every call to
 # $FIXTURE_GH_LOG when set. FIXTURE_ME is the login `api user` returns (default reviewer).
 
+# fixture_doctrine <file>: writes a minimal doctrine and points REVIEW_SOUL at it. The refuter
+# stops without one, and a test must never read the real ~/.reviews/SOUL.md.
+fixture_doctrine() {
+  cat > "$1" <<'SOUL'
+# Offline fixture doctrine
+
+## Purpose — immutable core
+
+Keep the review cheap and the finding checkable.
+
+## Evidence standard — immutable core
+
+A finding needs an anchor and an evidence class.
+- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
+
+## Severity
+
+Must / Should / Nit.
+- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
+
+## Checks — review in this order
+
+Docs drift, test bite, API surface, topology, scenario, title, scope.
+- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
+
+## Delivery
+
+Prefer a suggestion when the fix replaces the anchored lines.
+- **S-D1** Prefer a suggestion. — owner ruling 2026-11-22
+
+## Review shape
+
+One finding per row.
+- **S-R1** Discrete rows.
+
+## Response protocol
+
+Reply point by point after the push.
+- **S-P1** Reply after the push.
+
+## Closure
+
+Record the outcome.
+- **S-X1** Record the outcome.
+
+## Learning
+
+Ten observations before a change.
+- **S-L1** Ten observations before a change.
+SOUL
+  export REVIEW_SOUL="$1"
+}
+
 fixture_lines() {
   i=0
   while [ "$i" -lt "$2" ]; do

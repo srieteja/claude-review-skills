@@ -91,6 +91,7 @@ Write your findings to <WORK>/slices/_cross.json as JSON, and write nothing else
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -115,6 +116,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.c01
@@ -207,6 +211,7 @@ Write your findings to <WORK>/slices/c01.json as JSON, and write nothing else to
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -231,6 +236,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.c02
@@ -323,6 +331,7 @@ Write your findings to <WORK>/slices/c02.json as JSON, and write nothing else to
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -347,6 +356,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.c03
@@ -439,6 +451,7 @@ Write your findings to <WORK>/slices/c03.json as JSON, and write nothing else to
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -463,6 +476,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.c04
@@ -555,6 +571,7 @@ Write your findings to <WORK>/slices/c04.json as JSON, and write nothing else to
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -579,6 +596,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === fprompt-claude.t01
@@ -695,6 +715,7 @@ Write your findings to <WORK>/slices/t01.json as JSON, and write nothing else to
    "file":"packages/at_auth/lib/src/keys/serialization/assurance.dart",
    "line":22,
    "severity":"high|medium|low",
+   "security":true|false,
    "title":"at most 12 words: what breaks, no call chain",
    "claim":"at most 30 words: what breaks; who calls it and when goes in mechanism",
    "mechanism":"the path from entry point to wrong outcome, naming the functions and lines you traced",
@@ -719,6 +740,9 @@ Do not pad either list.
 severity: high = data loss, auth bypass, or breakage hitting every user of the path.
 medium = wrong behaviour under conditions that occur in normal use.
 low = real but narrow, or requires an unusual configuration.
+
+security: true when the defect could let someone read, change, forge, replay or block what they
+should not, however unlikely, and whenever you are not sure. false only when it clearly cannot.
 
 When the file is written, reply with only the number of findings.
 === prompt._cross-F1

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the python unit tests for review_learn.py (the learn step's effort clamp and parsing).
+# Runs the python unit tests for review_learn.py.
 # review-skills test discovers *-test.sh only, so this wrapper is what puts them in the run.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

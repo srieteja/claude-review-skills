@@ -2,7 +2,9 @@
 # peer-review -- review someone else's PR and end in one of three decisions, frozen for a human
 # to read before anything goes public:
 #
-#   approve          nothing CONFIRMED, every finding checked, every slice reviewed
+#   approve          nothing CONFIRMED, every finding checked, every slice reviewed -- or, with
+#                    notes, only findings of a severity the reviewer's own reviews taught this
+#                    one not to block on (a lesson, review_learn.py)
 #   fix              CONFIRMED findings by an author on PR_REVIEW_FIX_AUTHORS: autofix.sh
 #                    prepares a companion PR stacked on theirs
 #   request-changes  CONFIRMED findings by anyone else, or a fix autofix.sh wouldn't prepare
@@ -37,7 +39,9 @@
 # a line for, each carrying the `file:line` marker body.md names it by. Edit body.md (or
 # autofix/body.md) in between to change what is posted: ship posts body.md as edited, with
 # only the comments whose marker it still holds -- delete a finding's line, and its comment
-# goes too. Approve and request-changes post one review pinned to the reviewed SHA, once,
+# goes too. An approval with notes freezes review.json the same way, and lesson.json: the
+# lesson that made it one, and the decision without it. Approve and request-changes post one
+# review pinned to the reviewed SHA, once,
 # and keep it as outgoing.json. Ship refuses if the PR head moved since the review, and
 # leaves the head it saw in decision/stale.
 #
@@ -45,7 +49,13 @@
 #   prepare  ENGINE=intense|regular, then STATUS=prepared and DECISION=approve|fix|request-changes,
 #            or autofix.sh's STATUS=exists:<url> | stale; merged with nothing confirmed,
 #            STATUS=merged-clean
-#   ship     STATUS=approved:<url> | changes-requested:<url> | exists:<url> | stale for a review
+#   ship     STATUS=approved:<url> | changes-requested:<url> | exists:<url> | stale for a review;
+#            STATUS=lesson-off when the lesson behind an approval was turned off since: nothing
+#            is posted, and decision/lesson-off keeps it so, even with the lesson on again.
+#            STATUS=lesson-unreadable when whether it is still on can't be read: nothing is posted
+#            either. STATUS=unknown when a post failed or was interrupted, or one a lesson made got
+#            no answer in time: it may or may not be on the PR. decision/unknown keeps a later ship
+#            from posting it again. --decide clears both marks
 #   both     a fix PR's lines, one lane at a time: LANE=<lane> STATUS=<autofix.sh's status>,
 #            then its IMPLEMENTER= (prepare) or REVIEWER= (ship)
 #
@@ -60,8 +70,9 @@
 #      PR_REVIEW_DIR (default ~/.reviews), PR_REVIEW_INTENSE_DIR (default <PR_REVIEW_DIR>/_intense)
 #      PEER_REVIEW_ENGINE=regular|intense (default regular; --intense on the command line is the same as intense)
 #      PEER_REVIEW_INTENSE, PEER_REVIEW_REGULAR, PEER_REVIEW_AUTOFIX (the scripts wrapped, for tests)
-#      PR_REVIEW_LEARN=off (no capture, no restyled body), PR_REVIEW_LEARN_DIR, PEER_REVIEW_SHIPPER
+#      PR_REVIEW_LEARN=off (no capture, no lesson applied), PR_REVIEW_LEARN_DIR, PEER_REVIEW_SHIPPER
 #        (watch when unattended) -- see review_learn.py
+#      PEER_REVIEW_POST_TIMEOUT (default 60): seconds for the post of an approval a lesson made
 #
 # Targets bash 3.2 (macOS system bash).
 set -euo pipefail
@@ -199,7 +210,7 @@ mark_running() {  # mark_running <outdir> -- this pid in <outdir>/running until 
 plural() { if [ "$1" = 1 ]; then printf '%s %s' "$1" "$2"; else printf '%s %ss' "$1" "$2"; fi; }
 
 # lane_dir <lane> -- where a lane freezes: the stacked one, from before lanes, in autofix/
-# itself -- review_learn.py reads it there -- every other in autofix/<lane>/.
+# itself, every other in autofix/<lane>/.
 lane_dir() { if [ "$1" = stacked ]; then echo "$OUTDIR/autofix"; else echo "$OUTDIR/autofix/$1"; fi; }
 # drop_lane <lane> -- forget a lane's freeze; the stacked one leaves the others' dirs alone
 drop_lane() {
@@ -256,44 +267,60 @@ prepare_side() {
 # went_out -- the first URL anything of this decision went out at: the review or a lane's PR
 went_out() { cat "$DEC/posted" "$DEC"/posted.* 2>/dev/null | head -n 1; }
 
+# settle -- what holds a decision back, or ties it to a lesson, goes once someone has chosen again
+settle() { rm -f "$DEC/lesson.json" "$DEC/lesson-off" "$DEC/unknown"; }
+
 freeze() {  # freeze <decision> <why> [body-file] -- write $DEC; the decision file last, since
-  # ship reads a decision only once everything it posts is in place
+  # ship reads a decision only once everything it posts is in place. NOTES=1 makes an approve
+  # carry its findings the way a change request does; LESSON is the lesson behind it, if any.
+  local event=REQUEST_CHANGES; [ "$1" != approve ] || event=APPROVE
   mkdir -p "$DEC"
   printf '%s\n' "$SHA" > "$DEC/sha"
   printf '%s\n' "$2" > "$DEC/why"
-  rm -f "$DEC/review.json"
+  rm -f "$DEC/review.json"; settle
+  [ -z "$LESSON" ] || printf '%s\n' "$LESSON" > "$DEC/lesson.json"
   if [ -n "${3:-}" ]; then
     cp "$3" "$DEC/body.md"
   else
-    case "$1" in
+    case "$1$NOTES" in
       approve) echo "An adversarial review of this PR at \`${SHA:0:12}\` confirmed no findings." > "$DEC/body.md" ;;
       # A finding the diff has a line for goes inline, and the body names it in one line; the
       # rest go in the body in full. If the diff can't be read, all of them do.
-      request-changes)
+      request-changes|approve1)
         # What the PR introduced: a defect already on its base is the trunk lane's, not the author's.
         lane_findings stacked > "$DEC/introduced.json"
-        if "$ENGINE_DIR/inline.py" --event REQUEST_CHANGES --merged "$DEC/introduced.json" \
+        if "$ENGINE_DIR/inline.py" --event "$event" --merged "$DEC/introduced.json" \
              --meta "$OUTDIR/meta.json" --out "$DEC/review.json"; then
           jq -r .body "$DEC/review.json" > "$DEC/body.md"
         else
           rm -f "$DEC/review.json"
           warn "couldn't anchor #$PR's findings in its diff -- the body carries every one in full"
-          jq -L "$ENGINE_DIR" -r --arg sha "$SHA" \
-            'include "confirmed"; confirmed | review_body($sha; "REQUEST_CHANGES"; map(.id))' \
+          jq -L "$ENGINE_DIR" -r --arg sha "$SHA" --arg event "$event" \
+            'include "confirmed"; confirmed | review_body($sha; $event; map(.id))' \
             "$DEC/introduced.json" > "$DEC/body.md"
-        fi
-        # Restyled to the reviewer's learned rules, or left as is if that loses anything.
-        learn write-body "$OUTDIR" ;;
+        fi ;;
     esac
   fi
   [ "$1" = fix ] || drop_lane stacked
   printf '%s\n' "$1" > "$DEC/decision"
 }
 
+LESSON=""; NOTES=""
 if [ -n "$DECIDE" ]; then
   OUTDIR="$(find_outdir "pr$PR-review.md")"
   [ -n "$OUTDIR" ] || die "nothing reviewed for #$PR -- run without --decide first"
   DEC="$OUTDIR/decision"
+  # The same decision again, for an approval a lesson made or after a post that failed or got no
+  # answer: what was frozen stands, edits included. Chosen by hand it needs no lesson, and it may go
+  # out again -- after such a post even with a side lane out, since the review is all that's left.
+  if [ -z "$BODY_FILE" ] && [ "$(cat "$DEC/decision" 2>/dev/null)" = "$DECIDE" ] && [ ! -s "$DEC/posted" ] \
+     && { [ -e "$DEC/unknown" ] || { [ -s "$DEC/lesson.json" ] && [ -z "$(went_out)" ]; }; }; then
+    [ ! -s "$DEC/lesson.json" ] || printf '%s\n' "$DECIDE: set by hand" > "$DEC/why"
+    settle
+    echo "STATUS=prepared"; echo "DECISION=$DECIDE"
+    say "read $DEC, then: peer-review.sh $PR --ship"
+    exit 0
+  fi
   # Even a retarget: a trunk PR already out can't take the stacked findings too.
   [ -z "$(went_out)" ] || die "#$PR's decision already went out: $(went_out) -- anything still unshipped needs a follow-up by hand"
   # Merged, a fix can only be the trunk lane's; open, it's the one stacked on the author's branch.
@@ -327,13 +354,33 @@ if [ -n "$DECIDE" ]; then
   exit 0
 fi
 
+# lesson_stops <rc> -- the lesson behind this approval is off (review_learn.py's 3), or can't be
+# read: nothing goes out, side lanes included. Off is kept: turned on again, it still takes a --decide
+lesson_stops() {
+  if [ "$1" -eq 3 ]; then
+    warn "the lesson that made #$PR an approval is off now -- nothing posted; choose again with --decide"
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$DEC/lesson-off"
+    echo "STATUS=lesson-off"
+  else
+    warn "can't tell whether the lesson that made #$PR an approval is still on -- nothing posted; ship again once it can be read, or choose with --decide"
+    echo "STATUS=lesson-unreadable"
+  fi
+  exit 1
+}
+# post_unknown <what happened> -- the post may or may not be on the PR, and only a look can tell
+post_unknown() {
+  warn "$1, so it may or may not be on #$PR -- look there; if it isn't, choose again with --decide"
+  echo "STATUS=unknown"
+}
+
 # ship_review -- post the frozen approve or request-changes, once; its bare STATUS= line
 ship_review() {
-  local event posted url
+  local event posted url lesson="" rc=0
   case "$DECISION" in approve) event=APPROVE; posted=approved ;; *) event=REQUEST_CHANGES; posted=changes-requested ;; esac
   if [ -s "$DEC/posted" ]; then
     say "#$PR already has this decision out: $(cat "$DEC/posted")"; echo "STATUS=exists:$(cat "$DEC/posted")"; return 0
   fi
+  if [ -e "$DEC/unknown" ]; then post_unknown "an earlier post of this $DECISION failed or got no answer"; return 1; fi
   if [ "$STATE" != OPEN ]; then
     warn "#$PR merged since the review -- its $DECISION has no one left to reach; not posted"
     echo "STATUS=merged"; return 1
@@ -357,9 +404,22 @@ ship_review() {
           comments: [.comments[]? | select(.marker as $m | $body | contains($m)) | del(.marker)]}' \
     > "$DEC/outgoing.json"
   # One POST, comments and all: GitHub refuses the whole review (422) rather than post part of it.
-  url="$(gh api -X POST "repos/{owner}/{repo}/pulls/$PR/reviews" --input "$DEC/outgoing.json" -q .html_url)" \
-    || die "could not post the review of #$PR"
-  printf '%s\n' "$url" > "$DEC/posted"
+  set -- gh api -X POST "repos/{owner}/{repo}/pulls/$PR/reviews" --input "$DEC/outgoing.json" -q .html_url
+  # An approval a lesson made goes out only while the lesson is held on.
+  if [ -s "$DEC/lesson.json" ]; then
+    lesson="$(jq -r .id "$DEC/lesson.json")"
+    set -- python3 "$HERE/review_learn.py" with-lesson "$lesson" "$POST_TIMEOUT" -- "$@"
+  fi
+  # Marked before it goes, and cleared only when it's known to be out, or never sent. gh fails the
+  # same way for a refusal as for an answer lost after GitHub took the review.
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$DEC/unknown"
+  url="$("$@")" || rc=$?
+  case "${lesson:+lesson}:$rc" in
+    *:0) printf '%s\n' "$url" > "$DEC/posted"; rm -f "$DEC/unknown" ;;
+    lesson:3|lesson:4) rm -f "$DEC/unknown"; lesson_stops "$rc" ;;
+    lesson:124) post_unknown "the post of this $DECISION was cut off unanswered (limit ${POST_TIMEOUT}s)"; return 1 ;;
+    *) post_unknown "the post of this $DECISION failed"; return 1 ;;
+  esac
   learn record ship "$OUTDIR"
   echo "STATUS=$posted:$url"
 }
@@ -386,9 +446,17 @@ ship_lane() {
 }
 
 if [ "$SHIP" -eq 1 ]; then
+  POST_TIMEOUT="${PEER_REVIEW_POST_TIMEOUT:-60}"; require_posint PEER_REVIEW_POST_TIMEOUT "$POST_TIMEOUT" || exit 1
   OUTDIR="$(find_outdir decision/decision)"
   [ -n "$OUTDIR" ] || die "nothing prepared for #$PR -- run without --ship first"
   DEC="$OUTDIR/decision"; DECISION="$(cat "$DEC/decision")"; SHA="$(cat "$DEC/sha")"
+  # A lesson turned off since prepare takes its decision with it, side lanes included. One with
+  # nothing to post here (already out or perhaps so, merged, stale) is left to ship_review to say so.
+  if [ -s "$DEC/lesson.json" ] && [ ! -s "$DEC/posted" ] && [ ! -e "$DEC/unknown" ] \
+     && [ "$STATE" = OPEN ] && [ "$LIVE" = "$SHA" ]; then
+    [ ! -e "$DEC/lesson-off" ] || lesson_stops 3
+    python3 "$HERE/review_learn.py" lesson-on "$(jq -r .id "$DEC/lesson.json")" >/dev/null || lesson_stops "$?"
+  fi
   # The decision, then each frozen lane in order. One that doesn't go out doesn't hold the rest
   # back -- a trunk fix needs nothing from the PR's head -- and the next ship resumes there.
   RC=0
@@ -419,9 +487,7 @@ intense_ready() {
 # A review with no findings exits 0 without writing merged.json or meta.json, so a record
 # left by an earlier review would be read as this one's -- and an earlier decision would
 # still be there for --ship to post. Clear every trace in both stores first, whatever this
-# review ends in. The old report is kept aside, not read. A decision that never went out is
-# recorded first: re-reviewing it says the human didn't take it.
-learn record rerun --head "$LIVE" $(printf '%s\n' "$STORES" | while IFS= read -r s; do review_dir "$s" "$AUTHOR" "$REPO" "$PR"; echo; done)
+# review ends in. The old report is kept aside, not read.
 while IFS= read -r s; do d="$(review_dir "$s" "$AUTHOR" "$REPO" "$PR")"; rm -rf "$d/decision" "$d/autofix"; done <<EOF
 $STORES
 EOF
@@ -525,6 +591,17 @@ else
   DECISION=request-changes; WHY="request-changes: $INTRO confirmed; $AUTHOR is not a fix author"
 fi
 
+# A lesson the reviewer's own reviews taught can turn the change request into an approval with
+# notes. Anything short of a clear yes -- no lesson, one that's off, a failure -- leaves it be.
+if [ "$DECISION" = request-changes ] && [ "$INCOMPLETE" -eq 0 ]; then
+  LESSON="$(lane_findings stacked | python3 "$HERE/review_learn.py" soften 2>/dev/null)" || LESSON=""
+  if [ -n "$LESSON" ]; then
+    DECISION=approve; NOTES=1
+    WHY="approve with notes: $INTRO confirmed, none above $(printf '%s' "$LESSON" | jq -r \
+      '"\(.id) severity, which you don\u0027t block on (\(.support) PRs for, \(.against) against)"')"
+  fi
+fi
+
 # Side lanes before the decision is frozen: one that defers (exit 75) leaves no verdict behind.
 SIDE_FROZEN=""
 for lane in trunk lint; do
@@ -533,7 +610,7 @@ for lane in trunk lint; do
 done
 
 freeze "$DECISION" "$WHY"
-# The pipeline's own call and draft, kept before anyone edits them. Not on --decide: that is
+# The pipeline's own call, kept before anyone changes it. Not on --decide: that is
 # the human's call, recorded when it ships.
 learn record prepare "$OUTDIR"
 

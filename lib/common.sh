@@ -27,13 +27,21 @@ valid_name() {
 # leading ~/ for the home directory). Only
 # keys this toolkit reads are taken. The environment beats the file, an empty value included.
 # Secrets (*_API_KEY, *_TOKEN) are set for this shell only; everything else is exported for
-# the scripts this one runs. A file readable by group or others is refused.
+# the scripts this one runs. A file readable by group or others is refused, and so is one that is
+# there but can't be read.
 config_file() { printf '%s' "${REVIEW_SKILLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/review-skills/config.env}"; }
 
 load_config() {
   local f line key val
   f="$(config_file)"
-  [ -r "$f" ] || return 0
+  if [ ! -r "$f" ] || [ -d "$f" ]; then
+    # Only a file that opening says isn't there counts as missing. Anything else may hide one.
+    case "$(LC_ALL=C cat -- "$f" 2>&1 >/dev/null </dev/null)" in
+      *": No such file or directory"|*": No such file or directory (os error 2)") [ -L "$f" ] || return 0 ;;
+    esac
+    printf "review-skills: %s can't be read -- fix or remove it, since it may hold settings that matter\n" "$f" >&2
+    exit 1
+  fi
   if [ -n "$(find "$f" \( -perm -040 -o -perm -004 \) -print 2>/dev/null)" ]; then
     printf 'review-skills: %s is readable by others -- chmod 600 it (it holds API keys)\n' "$f" >&2
     exit 1

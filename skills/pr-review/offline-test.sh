@@ -30,54 +30,7 @@ export REVIEW_SKILLS_LOCK_DIR="$SANDBOX/locks"
 export REVIEW_SKILLS_MODELS=manual REVIEW_SKILLS_CACHE="$SANDBOX/models-cache"
 # The refuter reads its doctrine before any model call. Keep it in the sandbox: the test
 # must never depend on (or read) the real ~/.reviews/SOUL.md.
-cat > "$SANDBOX/SOUL.md" <<'SOUL'
-# Offline fixture doctrine
-
-## Purpose — immutable core
-
-Keep the review cheap and the finding checkable.
-
-## Evidence standard — immutable core
-
-A finding needs an anchor and an evidence class.
-- **S-E1** Quote the source you opened. — evidence: 1 · 2026-11-22
-
-## Severity
-
-Must / Should / Nit.
-- **S-V1** Severity comes from harm. — evidence: 1 · 2026-11-22
-
-## Checks — review in this order
-
-Docs drift, test bite, API surface, topology, scenario, title, scope.
-- **S-C1** Docs drift is a finding. — evidence: 1 · 2026-11-22
-
-## Delivery
-
-Prefer a suggestion when the fix replaces the anchored lines.
-- **S-D1** Prefer a suggestion. — owner ruling 2026-11-22
-
-## Review shape
-
-One finding per row.
-- **S-R1** Discrete rows.
-
-## Response protocol
-
-Reply point by point after the push.
-- **S-P1** Reply after the push.
-
-## Closure
-
-Record the outcome.
-- **S-X1** Record the outcome.
-
-## Learning
-
-Ten observations before a change.
-- **S-L1** Ten observations before a change.
-SOUL
-export REVIEW_SOUL="$SANDBOX/SOUL.md"
+fixture_doctrine "$SANDBOX/SOUL.md"
 REPORT="$PR_REVIEW_DIR/$AUTHOR/widgets/$PIN_PR/pr${PIN_PR}-review.md"
 BRIEF="$PR_REVIEW_DIR/$AUTHOR/widgets/$PIN_PR/pr${PIN_PR}-explainer.md"
 INLINE="$PR_REVIEW_DIR/$AUTHOR/widgets/$PIN_PR/inline.json"
@@ -1151,6 +1104,18 @@ PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" PR_REVIEW_DIAGRAM=0 STUB_DIAGRAM=
 check "PR_REVIEW_DIAGRAM=0 keeps the explainer" grep -q 'subgraph S §1' "$BRIEF"
 check "PR_REVIEW_DIAGRAM=0 checks nothing, repairs nothing" \
   bash -c "! ls '$DIAG'.* 2>/dev/null && ! ls '$STUB_LOG'/claude-repair.* 2>/dev/null"
+# PR_REVIEW_BRIEF=0 turns the brief (and so the diagram check) off by configuration, no flag.
+rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"
+PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" PR_REVIEW_BRIEF=0 "$HERE/pr-review.sh" "$PIN_PR" \
+  --sonnet --no-cache > "$SANDBOX/run6b.log" 2>&1 || true
+check "PR_REVIEW_BRIEF=0 fires no brief call" nolog claude-brief
+check "PR_REVIEW_BRIEF=0 is reported, not silent" grep -qF 'brief skipped (PR_REVIEW_BRIEF=0)' "$SANDBOX/run6b.log"
+check "PR_REVIEW_BRIEF=0 checks no diagram" bash -c "! grep -q 'diagram' '$SANDBOX/run6b.log'"
+rm -rf "$STUB_LOG"; mkdir -p "$STUB_LOG"
+PATH="$SANDBOX/stub:$SANDBOX/fixture/gh:$PATH" PR_REVIEW_BRIEF=1 "$HERE/pr-review.sh" "$PIN_PR" \
+  --sonnet --no-cache > "$SANDBOX/run6c.log" 2>&1 || true
+check "PR_REVIEW_BRIEF=1 keeps the brief" bash -c "! grep -q 'brief skipped' '$SANDBOX/run6c.log'"
+check "PR_REVIEW_BRIEF=1 fires the brief call" every claude-brief '^arg=claude-sonnet-5-5$'
 
 # ---------------------------------------------------------------- test-only PR
 # Every code file of PR 8 lives under tests/. When tests were excluded outright, stage 1

@@ -8,12 +8,13 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "file", "line", "severity", "claim", "mechanism", "repro"],
+        "required": ["id", "file", "line", "severity", "security", "claim", "mechanism", "repro"],
         "properties": {
           "id": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$", "description": "F1, F2, F3... in severity order, highest first. Letters, digits, dot, underscore and hyphen only."},
           "file": {"type": "string", "description": "Path relative to the tree."},
           "line": {"type": "integer", "description": "Line in THIS tree."},
           "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+          "security": {"type": "boolean", "description": "true if it could weaken security in any way, or you are not sure."},
           "title": {"type": "string", "description": "At most 12 words: what breaks, no call chain. Heads the report's row and section."},
           "claim": {"type": "string", "description": "At most 30 words: what breaks. Who calls it and when goes in mechanism."},
           "mechanism": {"type": "string", "description": "The path from entry point to wrong outcome, naming the functions and lines traced."},

@@ -21,8 +21,8 @@ def icon: {"high": "🔴", "medium": "🟠", "low": "🟡"}[sev] // "⚪";
 def tally($icons; $sep):
   group_by(rank) | map("\(length) \(if $icons then (.[0] | icon) + " " else "" end)\(.[0] | sev)") | join($sep);
 
-# A finding is located by its marker. Ship keys inline comments on it, and learning-engine
-# its dropped-finding check, so every public text names each CONFIRMED id's marker.
+# A finding is located by its marker. Ship keys inline comments on it,
+# so every public text names each CONFIRMED id's marker.
 def marker: "`\(.file):\(.line)`";
 # What breaks, in a few words: the finder's title, or the claim's first sentence.
 def what: if (.title // "") != "" then .title else .claim | headline end;

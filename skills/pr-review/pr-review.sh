@@ -114,6 +114,7 @@ models: picked from what this machine can reach (claude, agy, OLLAMA_API_KEY), b
      PR_REVIEW_SONNET_MODEL (what --sonnet selects)
      PR_REVIEW_STYLE (what --style selects; styles/<name>.md is inlined into both prompts)
      PR_REVIEW_BRIEF_MODEL PR_REVIEW_BRIEF_EFFORT PR_REVIEW_BRIEF_BUDGET_USD -- stage 0.5
+     PR_REVIEW_BRIEF=0 (skip the brief and its diagram check, like --no-brief)
 
   ollama anywhere: needs OLLAMA_API_KEY. The diff, claims and source it reads leave this
   machine for ollama.com. Measured finder recall is far below the anthropic path -- see SKILL.md.
@@ -208,6 +209,7 @@ else
   FINDERS="$RESOLVED_FINDERS"
 fi
 [ "$CLAUDE_OK" = 1 ] || { NO_BRIEF=1; NO_BRIEF_WHY="claude is not signed in"; }
+[ "${PR_REVIEW_BRIEF:-1}" != 0 ] || { NO_BRIEF=1; NO_BRIEF_WHY="PR_REVIEW_BRIEF=0"; }
 
 # ROOT is the repo being reviewed, from cwd.
 ROOT="$(git rev-parse --show-toplevel)" || die "not inside a git repository"
@@ -642,7 +644,7 @@ review_slice() {
       # Direct call to ollama.com messages API via ollama_messages.py (zero dependency on claude binary / Anthropic quota).
       # The prompt points at files under $WORK (diff, file list, meta, brief): --allow-read makes
       # that one directory readable, beside the clone and read-only.
-      # A persona run strips the GitHub credentials: the model runs Bash with the full env.
+      # The client has Read, Glob and Grep only, no shell; a persona run still strips the GitHub credentials.
       ( ollama_api_env ${PERSONA_TEXT:+env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR=/nonexistent} \
           ${TIMEOUT_BIN:+"$TIMEOUT_BIN" "$S1_TIMEOUT"} python3 "$HERE/../../lib/ollama_messages.py" \
           --endpoint "$OLLAMA_ORIGIN/v1/messages" --model "$F_MODEL" \

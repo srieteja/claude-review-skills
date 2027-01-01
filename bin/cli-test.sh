@@ -83,6 +83,8 @@ check "manual: today's defaults for both presets" sh -c '
 ' _ "$cli" REVIEW_SKILLS_MODELS=manual
 check "one preset when asked" sh -c '! "$@" -- models intense | grep -q "^regular"' _ "$cli" REVIEW_SKILLS_MODELS=manual
 check "a same-family refuter is called out" sh -c '"$@" -- models regular | grep -q "same family"' _ "$cli"
+check "a table that can't be read is named" \
+  sh -c '"$@" -- models regular 2>&1 | grep -q "REVIEW_SKILLS_MODELS_TSV"' _ "$cli" REVIEW_SKILLS_MODELS_TSV="$SB/gone.tsv"
 mkdir -p "$SB/cache"; echo stale > "$SB/cache/agy.models"
 cli -- models --refresh >/dev/null 2>&1 || true
 check "--refresh drops the cached model lists" test ! -e "$SB/cache/agy.models"

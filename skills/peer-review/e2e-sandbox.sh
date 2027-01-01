@@ -83,7 +83,7 @@ export PATH="$SB/bin:$PATH" PEER_REVIEW_INTENSE="$SB/bin/intense-review.sh" PEER
        OLLAMA_API_KEY=k PR_REVIEW_FIX_AUTHORS=alice REVIEW_SKILLS_CONFIG="$SB/no-config" REVIEW_SKILLS_LOCK_DIR="$SB/locks" \
        PR_GATE_PY="$SB/bin/pr_gate.py" PR_GATE_ROOT="$SB" AUTOFIX_GATE_TREE_DIR="$SB/gate-trees"
 export REVIEW_SKILLS_MODELS=manual
-# The learning engine's hooks are offline-test.sh's; here they'd only call the claude stub.
+# Learning is offline-test.sh's.
 export PR_REVIEW_LEARN=off PR_REVIEW_LEARN_DIR="$SB/learn"
 unset PEER_REVIEW_AUTOFIX AUTOFIX_MODE AUTOFIX_FROZEN AUTOFIX_REVIEWER AUTOFIX_DRY_RUN AUTOFIX_CLAUDE AUTOFIX_MODEL
 

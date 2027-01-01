@@ -77,11 +77,11 @@ The profile's `## Reviewer prompt` section is added to each finder prompt, with 
 
 ## The brief
 
-`pr<N>-explainer.md`, beside the report: what the PR does, with a Mermaid diagram, written from the diff and author's description alone. Lead with it when reporting back.
+`pr<N>-explainer.md`, beside the report: what the PR does, with a Mermaid diagram, written from the diff and author's description alone. Lead with it when reporting back, if this run wrote or reused one.
 
 - **It is never posted** (neither `--post` nor `--inline` sends it).
 - It has read no source: nothing in it is a finding, and where it and the review disagree, trust the review.
-- `--no-brief` skips it; a failed brief never fails the review. Cached per head SHA, prompt and model.
+- `--no-brief` skips it; `PR_REVIEW_BRIEF=0` (config file or environment) skips it for every run, and with it the diagram check. A failed brief never fails the review. Cached per head SHA, prompt and model.
 - `PR_REVIEW_BRIEF_MODEL` (default `claude-sonnet-5-5`), `PR_REVIEW_BRIEF_EFFORT` (`medium`), `PR_REVIEW_BRIEF_BUDGET_USD` (`1.00`, runaway guard). `PR_REVIEW_CHUNK_BYTES` (slice size) is the real cost control.
 
 ## Refuting on its own
@@ -104,7 +104,7 @@ Stage 2 alone, for findings that already exist (hand-written, someone else's rep
 
 In this order:
 
-1. **The brief**, condensed, diagram included.
+1. **The brief**, condensed, with its diagram. Leave both out when the brief was skipped (`--no-brief`, `PR_REVIEW_BRIEF=0`) or failed, and the diagram when the brief has none. Any explainer there is then an earlier run's: never use it.
 2. **Bucket counts** — confirmed / disputed / refuted / error.
 3. **Confirmed findings** as a table.
 4. **The exact payload** that would be posted, if the user is deciding whether to post: `inline.json`'s anchors (file, line, bucket), not a paraphrase.
