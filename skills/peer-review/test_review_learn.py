@@ -593,18 +593,36 @@ class WhileOn(Base):
 
     def test_an_interrupt_ends_the_command_and_is_no_answer_either(self):
         self.supports(5)
-        with subprocess.Popen([sys.executable, str(HERE / "review_learn.py"), "with-lesson", "low", "20", "--",
-                               "sh", "-c", "echo started; (sleep 5; echo late) & wait"],
-                              stdout=subprocess.PIPE, text=True) as p:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig), \
+                    self.guarded("echo started; (sleep 5; echo late) & wait", signal.default_int_handler) as p:
+                self.assertEqual(p.stdout.readline(), "started\n")
+                p.send_signal(sig)
+                self.assertEqual(p.stdout.read(), "")
+                self.assertEqual(p.wait(), rl.TIMED_OUT)
+
+    def test_a_hangup_the_caller_ignores_ends_nothing(self):
+        """As under nohup."""
+        self.supports(5)
+        with self.guarded("echo started; sleep 1; echo done", signal.SIG_IGN) as p:
             self.assertEqual(p.stdout.readline(), "started\n")
-            p.terminate()
-            self.assertEqual(p.stdout.read(), "")
-        self.assertEqual(p.returncode, rl.TIMED_OUT)
+            p.send_signal(signal.SIGHUP)
+            self.assertEqual(p.stdout.read(), "done\n")
+            self.assertEqual(p.wait(), 0)
+
+    def guarded(self, script, hangup):
+        """with-lesson on `script`, started with that answer to SIGHUP (a handler becomes the default)."""
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, hangup))
+        return subprocess.Popen([sys.executable, str(HERE / "review_learn.py"), "with-lesson", "low", "20", "--",
+                                 "sh", "-c", script], stdout=subprocess.PIPE, text=True)
 
     def test_an_interrupt_while_the_command_starts_ends_it_too(self):
         self.supports(5)
         real, started = subprocess.Popen, []
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            # Not the default action: one that is not held must fail here, not end the test run.
+            self.addCleanup(signal.signal, sig, signal.signal(sig, signal.default_int_handler))
+
             def popen(*a, **kw):
                 started.append(real(*a, **kw))
                 os.kill(os.getpid(), sig)
@@ -621,7 +639,8 @@ class WhileOn(Base):
     def test_a_fault_once_the_command_started_is_not_a_lesson_that_is_off(self):
         """Ship takes "off" for proof that nothing went out."""
         self.supports(5)
-        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
         p = mock.Mock(pid=1, returncode=None)
         p.wait.side_effect = [RuntimeError("broke"), 0]
         with mock.patch.object(rl, "_config", dict), mock.patch.object(rl.os, "killpg"), \

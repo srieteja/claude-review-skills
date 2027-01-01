@@ -407,6 +407,13 @@ def is_on(lid):
     return any(x["id"] == lid and x["on"] for x in lessons())
 
 
+def _on_interrupt(handler):
+    """Sets it for Ctrl-C, a stop and a closed terminal; returns the handlers it replaced. A signal the
+    caller ignores, as nohup does, stays ignored."""
+    return {s: signal.signal(s, handler) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+            if signal.getsignal(s) != signal.SIG_IGN}
+
+
 def run_while_on(lid, limit, command):
     """with-lesson. Holds the lock set_lesson takes, so the lesson stays on until the command ends. The
     command gets a session of its own: unless it exits by itself, whatever it started ends with it."""
@@ -416,7 +423,7 @@ def run_while_on(lid, limit, command):
         p, early, exited = None, [], False
         try:
             # An interrupt waits until the command has started: raised inside Popen, it would lose the pid.
-            held = {s: signal.signal(s, lambda *_: early.append(True)) for s in (signal.SIGINT, signal.SIGTERM)}
+            held = _on_interrupt(lambda *_: early.append(True))
             try:
                 p = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
             finally:
@@ -645,7 +652,7 @@ def main(argv=None):
         if a.cmd == "lesson-on":
             return 0 if is_on(a.id) else LESSON_OFF
         if a.cmd == "with-lesson":
-            signal.signal(signal.SIGTERM, signal.default_int_handler)   # so the command ends with it
+            _on_interrupt(signal.default_int_handler)   # so the command ends with it
             return run_while_on(a.id, a.seconds, a.command)
         lesson = soften(json.load(sys.stdin))
     except Exception as exc:
