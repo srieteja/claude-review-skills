@@ -26,8 +26,9 @@ def at(minutes):
     return rl.fmt_ts(T0 + timedelta(minutes=minutes))
 
 
-# gh: answers a reviews query from $STUB_PRS ({"<repo>#<n>": pullRequest}) and logs the PRs of each
-# call. Anything that could write -- another endpoint, a method, a mutation -- is logged as WRITE.
+# gh: answers a reviews query from $STUB_PRS ({"<owner>/<repo>#<n>": pullRequest}), the newest $STUB_PAGE
+# reviews a page, and logs the PRs of each call. From call $STUB_DOWN_FROM on, it fails. Anything that
+# could write -- another endpoint, a method, a mutation -- is logged as WRITE.
 GH = r'''#!/usr/bin/env python3
 import json, os, sys
 v = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
@@ -36,12 +37,18 @@ log = open(os.environ["STUB_LOG"], "a")
 if sys.argv[1:3] != ["api", "graphql"] or "mutation" in q or not q.startswith("query"):
     log.write("WRITE %s\n" % sys.argv[1:]); sys.exit(1)
 if os.environ.get("STUB_HANG"): import time; time.sleep(30)
-if os.environ.get("STUB_DOWN"): log.write("down\n"); sys.exit("HTTP 502")
+calls = len(open(os.environ["STUB_LOG"]).readlines())
+if os.environ.get("STUB_DOWN") or calls >= int(os.environ.get("STUB_DOWN_FROM", 999)): log.write("down\n"); sys.exit("HTTP 502")
 prs, data, asked = json.loads(os.environ["STUB_PRS"]), {"viewer": {"login": "me"}}, []
 i = 0
 while "r%d" % i in v:
-    k = "%s#%s" % (v["r%d" % i], v["n%d" % i]); asked.append(k)
-    data["p%d" % i] = {"pullRequest": prs[k]} if k in prs else None
+    k = "%s/%s#%s" % (v["o%d" % i], v["r%d" % i], v["n%d" % i]); asked.append(k)
+    data["p%d" % i] = None
+    if k in prs:
+        nodes = prs[k]["reviews"]["nodes"]
+        end = int(v.get("c%d" % i, len(nodes))); start = max(0, end - int(os.environ.get("STUB_PAGE", 100)))
+        data["p%d" % i] = {"pullRequest": {**prs[k], "reviews": {"nodes": nodes[start:end], "pageInfo": {
+            "hasPreviousPage": start > 0, "startCursor": str(start)}}}}
     i += 1
 log.write(" ".join(asked) + "\n")
 print(json.dumps({"data": data})); sys.exit(1 if None in data.values() else 0)
@@ -66,7 +73,7 @@ class Base(unittest.TestCase):
         (self.tmp / "bin/gh").chmod(0o755)
         self.saved = dict(os.environ)
         for k in ("PEER_REVIEW_SHIPPER", "PR_REVIEW_LEARN", "PR_REVIEW_STATE", "STUB_DOWN", "STUB_HANG",
-                  "PR_REVIEW_INTENSE_DIR"):
+                  "STUB_DOWN_FROM", "STUB_PAGE", "PR_REVIEW_INTENSE_DIR"):
             os.environ.pop(k, None)
         # Never the developer's own: no config file, and a home of its own for every default path.
         os.environ.update(HOME=str(self.tmp / "home"), REVIEW_SKILLS_CONFIG=str(self.tmp / "config.env"),
@@ -87,7 +94,7 @@ class Base(unittest.TestCase):
 
     # what the tool proposed, and what GitHub says the owner did
     def proposed(self, pr, minute=0, severity="low", sha=A, base="request-changes", lesson=None):
-        rl.append_event({"kind": "prepare", "ts": at(minute), "key": "widgets#%d" % pr, "url": URL % pr,
+        rl.append_event({"kind": "prepare", "ts": at(minute), "key": "acme/widgets#%d" % pr, "url": URL % pr,
                          "sha": sha, "base": base, "final": "approve" if lesson else base,
                          "lesson": lesson, "severity": severity})
 
@@ -95,7 +102,7 @@ class Base(unittest.TestCase):
         """reviews: (state, minute[, sha[, url]])"""
         path = self.learn / "reviews.json"
         prs = json.loads(path.read_text()) if path.exists() else {}
-        prs["widgets#%d" % pr] = {"state": "OPEN", "reviews": [
+        prs["acme/widgets#%d" % pr] = {"state": "OPEN", "reviews": [
             {"state": r[0], "at": at(r[1]), "sha": r[2] if len(r) > 2 else A,
              "url": r[3] if len(r) > 3 else URL % pr + "#pullrequestreview-%d" % r[1]} for r in reviews]}
         self.learn.mkdir(exist_ok=True)
@@ -196,7 +203,7 @@ class Counting(Base):
         self.assertEqual(self.count()[:2], (0, 0))
 
     def ship(self, human, minute=5, url=None, sha=A):
-        rl.append_event({"kind": "ship", "key": "widgets#1", "ts": at(minute), "human": human, "sha8": sha[:8],
+        rl.append_event({"kind": "ship", "key": "acme/widgets#1", "ts": at(minute), "human": human, "sha8": sha[:8],
                          "url": url})
 
     def test_an_unattended_ships_review_does_not_count_and_a_human_one_does(self):
@@ -248,7 +255,7 @@ class Counting(Base):
     def test_a_reason_takes_the_pr_out(self):
         self.supports(1)
         for reason, n in (("wrong-finding", 0), ("not-read", 0), ("not-blocking", 1)):
-            rl.set_reason("widgets#100", reason)
+            rl.set_reason("acme/widgets#100", reason)
             self.assertEqual(self.count()[0], n, reason)
 
     def test_an_override_is_an_approval_over_request_changes(self):
@@ -256,8 +263,8 @@ class Counting(Base):
         self.contradicts(200)
         self.proposed(201, lesson="low")
         self.reviewed(201, ("APPROVED", 5))
-        rl.set_reason("widgets#100", "not-read")
-        self.assertEqual([rl.override("widgets#%d" % n) for n in (100, 200, 201, 999)],
+        rl.set_reason("acme/widgets#100", "not-read")
+        self.assertEqual([rl.override("acme/widgets#%d" % n) for n in (100, 200, 201, 999)],
                          [{"reason": "not-read"}, None, None, None])
 
     def test_a_lesson_lists_its_prs(self):
@@ -265,8 +272,96 @@ class Counting(Base):
         self.contradicts(200)
         x = self.lesson()
         self.assertEqual((x["support"], x["against"]), (
-            [{"key": "widgets#100", "url": URL % 100}], [{"key": "widgets#200", "url": URL % 200}]))
+            [{"key": "acme/widgets#100", "url": URL % 100}], [{"key": "acme/widgets#200", "url": URL % 200}]))
         self.assertEqual((x["net"], x["needed"]), (0, 5))
+
+
+class Owners(Base):
+    """Two owners can have a repo of one name, and a PR of one number in it."""
+    OTHER = "https://github.com/other/widgets/pull/1"
+
+    def old_event(self, url=URL % 1, kind="prepare", **more):
+        """As written before keys named the owner."""
+        rl.append_event({"kind": kind, "ts": at(0), "key": "widgets#1", "url": url, "sha": A,
+                         "base": "request-changes", "final": "request-changes", "lesson": None, "severity": "low", **more})
+
+    def old_state(self, reasons=None):
+        self.learn.mkdir(exist_ok=True)
+        (self.learn / "reviews.json").write_text(json.dumps({"widgets#1": {"state": "MERGED", "reviews": [
+            {"state": "APPROVED", "at": at(5), "sha": A, "url": URL % 1 + "#pullrequestreview-5"}]}}))
+        (self.learn / "choices.json").write_text(json.dumps({"off": {}, "reasons": reasons or {}}))
+
+    def on_disk(self, name):
+        return json.loads((self.learn / name).read_text())
+
+    def test_each_owners_pr_is_its_own_case(self):
+        for url, author in ((URL % 1, "bob"), (self.OTHER, "eve")):
+            d = self.stored(1, author=author)
+            (d / "meta.json").write_text(json.dumps({"url": url}))
+            with mock.patch.object(rl, "utcnow", lambda: T0):
+                rl.record_prepare(d)
+        os.environ["STUB_PRS"] = json.dumps({"%s/widgets#1" % owner: {"state": "OPEN", "reviews": {"nodes": [
+            {"state": state, "submittedAt": at(5), "url": "https://x/" + owner, "author": {"login": "me"},
+             "commit": {"oid": A}}]}} for owner, state in (("acme", "APPROVED"), ("other", "CHANGES_REQUESTED"))})
+        rl.sync(now=T0)
+        x = self.lesson()
+        self.assertEqual((x["support"], x["against"]), (
+            [{"key": "acme/widgets#1", "url": URL % 1}], [{"key": "other/widgets#1", "url": self.OTHER}]))
+        rl.set_reason("other/widgets#1", "not-read")
+        self.assertEqual(self.count()[:2], (1, 0))
+
+    def test_state_with_short_keys_still_counts(self):
+        self.old_event()
+        self.old_state()
+        self.assertEqual(self.lesson()["support"], [{"key": "acme/widgets#1", "url": URL % 1}])
+        self.old_state({"widgets#1": "not-read"})
+        self.assertEqual(self.count()[:2], (0, 0))
+        self.assertEqual(rl.override("acme/widgets#1"), {"reason": "not-read"})
+
+    def test_a_short_key_that_two_owners_match_counts_for_neither(self):
+        self.old_event()
+        self.old_event(self.OTHER)
+        self.old_state({"widgets#1": "not-read"})
+        self.assertEqual(self.count()[:2], (0, 0))
+        self.assertIsNone(rl.override("widgets#1"))
+        self.assertRaises(KeyError, rl.set_reason, "widgets#1", "not-read")
+        # Asked for anew, each under its own key; the old reason takes neither out.
+        nodes = [{"state": "APPROVED", "submittedAt": at(5), "url": "https://x/1", "author": {"login": "me"},
+                  "commit": {"oid": A}}]
+        os.environ["STUB_PRS"] = json.dumps({"%s/widgets#1" % owner: {"state": "OPEN", "reviews": {"nodes": nodes}}
+                                             for owner in ("acme", "other")})
+        rl.sync(now=T0)
+        self.assertEqual(self.count()[:2], (2, 0))
+
+    def test_a_short_key_is_taken_where_one_owner_matches_and_saved_in_full(self):
+        self.old_event()
+        self.old_state({"widgets#1": "not-read"})
+        rl.set_reason("widgets#1", "not-blocking")
+        self.assertEqual(self.on_disk("choices.json")["reasons"], {"acme/widgets#1": "not-blocking"})
+        self.assertEqual(rl.override("widgets#1"), {"reason": "not-blocking"})
+
+    def test_sync_saves_short_keys_in_full(self):
+        self.old_event()
+        self.old_state()
+        self.old_event(URL % 2, key="widgets#2")
+        os.environ["STUB_PRS"] = json.dumps({"acme/widgets#2": {"state": "OPEN", "reviews": {"nodes": []}}})
+        rl.sync(now=T0)
+        self.assertEqual(self.log.read_text(), "acme/widgets#2\n", "the merged one is final under either key")
+        self.assertEqual(list(self.on_disk("reviews.json")), ["acme/widgets#1", "acme/widgets#2"])
+
+    def test_an_old_ship_takes_its_owner_from_its_url_but_not_the_number(self):
+        """A stacked fix's ship has the fix PR's url."""
+        self.old_event()
+        self.old_event(self.OTHER)
+        self.old_event(URL % 99, kind="ship")
+        self.assertEqual(rl.read_events()[-1]["key"], "acme/widgets#1")
+
+    def test_an_old_event_is_not_recorded_again(self):
+        self.old_event()
+        self.old_event(URL % 1 + "#pullrequestreview-5", kind="ship", human=True)
+        rl.record_ship(self.stored(1, posted=URL % 1 + "#pullrequestreview-5"))
+        rl.backfill()
+        self.assertEqual(len(rl.read_events()), 2)
 
 
 class Choices(Base):
@@ -289,16 +384,16 @@ class Choices(Base):
 
     def test_unknown_names_are_refused(self):
         self.supports(1)
-        for call in (lambda: rl.set_lesson("high", False), lambda: rl.set_reason("widgets#999", "not-read")):
+        for call in (lambda: rl.set_lesson("high", False), lambda: rl.set_reason("acme/widgets#999", "not-read")):
             self.assertRaises(KeyError, call)
-        self.assertRaises(ValueError, rl.set_reason, "widgets#100", "because")
+        self.assertRaises(ValueError, rl.set_reason, "acme/widgets#100", "because")
 
     def test_writes_at_the_same_time_lose_nothing(self):
         """The page's two kinds of choice and the watcher's sync, all at once."""
         self.supports(20)
-        os.environ["STUB_PRS"] = json.dumps({"widgets#%d" % n: {"state": "OPEN", "reviews": {"nodes": []}}
+        os.environ["STUB_PRS"] = json.dumps({"acme/widgets#%d" % n: {"state": "OPEN", "reviews": {"nodes": []}}
                                              for n in range(100, 120)})
-        jobs = [threading.Thread(target=rl.set_reason, args=("widgets#%d" % n, "not-read")) for n in range(100, 120)]
+        jobs = [threading.Thread(target=rl.set_reason, args=("acme/widgets#%d" % n, "not-read")) for n in range(100, 120)]
         jobs += [threading.Thread(target=rl.set_lesson, args=("medium", False)), threading.Thread(target=rl.sync)]
         jobs += [threading.Thread(target=self.stored_prepare, args=(n,)) for n in range(300, 310)]
         for j in jobs:
@@ -307,8 +402,8 @@ class Choices(Base):
             j.join()
         got = json.loads((self.learn / "choices.json").read_text())
         self.assertEqual((len(got["reasons"]), list(got["off"])), (20, ["medium"]))
-        self.assertLessEqual({"widgets#%d" % n for n in range(100, 120)}, set(json.loads((self.learn / "reviews.json").read_text())))
-        self.assertLessEqual({"widgets#%d" % n for n in range(300, 310)}, {e["key"] for e in rl.read_events()})
+        self.assertLessEqual({"acme/widgets#%d" % n for n in range(100, 120)}, set(json.loads((self.learn / "reviews.json").read_text())))
+        self.assertLessEqual({"acme/widgets#%d" % n for n in range(300, 310)}, {e["key"] for e in rl.read_events()})
 
     def stored_prepare(self, pr):
         rl.record_prepare(self.stored(pr))
@@ -335,13 +430,13 @@ class Guard(Base):
         rl.set_lesson("low", False)
         for name in ("choices.json", "reviews.json"):
             good = (self.learn / name).read_text()
-            for bad in ("{", "[]", '"x"', '{"off": 3}', '{"widgets#100": 3}'):
+            for bad in ("{", "[]", '"x"', '{"off": 3}', '{"acme/widgets#100": 3}'):
                 (self.learn / name).write_text(bad)
                 self.assertIsNone(self.soften(finding()), (name, bad))
             (self.learn / name).write_text(good)
         rl.set_lesson("low", True)
         with open(self.learn / "events.jsonl", "a") as f:
-            f.write('garbage\n[1]\n"x"\n{"kind": "prepare"}\n{"kind": "ship", "key": "widgets#100"}\n')
+            f.write('garbage\n[1]\n"x"\n{"kind": "prepare"}\n{"kind": "ship", "key": "acme/widgets#100"}\n')
         self.assertEqual(self.soften(finding())["support"], 5, "a damaged line is skipped")
         self.assertEqual(self.cli("soften", stdin="nonsense")[1], "")
 
@@ -414,7 +509,7 @@ class Config(Base):
         self.stored(1, proposed="request-changes")
         self.config("PR_REVIEW_STATE=~/state", 'PR_REVIEW_DIR="%s"' % self.store)
         self.assertEqual(self.cli("sync")[0], 0)
-        self.assertIn("widgets#1", (self.tmp / "home/state/learn/events.jsonl").read_text())
+        self.assertIn("acme/widgets#1", (self.tmp / "home/state/learn/events.jsonl").read_text())
         self.config("PR_REVIEW_LEARN_DIR=~/mine", "PR_REVIEW_INTENSE_DIR=/i")
         self.assertEqual((rl.learn_dir(), rl.stores()[0]), (self.tmp / "home/mine", Path("/i")))
 
@@ -490,6 +585,11 @@ class WhileOn(Base):
         rc, out, _ = self.cli("with-lesson", "low", "1", "--", "sh", "-c", "(sleep 5; echo late) & wait")
         self.assertEqual((rc, out), (rl.TIMED_OUT, ""))
         rl.set_lesson("low", False)   # the lock is free again
+
+    def test_a_signal_that_ends_the_command_ends_what_it_started_too(self):
+        self.supports(5)
+        rc, out, _ = self.cli("with-lesson", "low", "20", "--", "sh", "-c", "(sleep 5; echo late) & kill -TERM $$")
+        self.assertEqual((rc, out), (rl.TIMED_OUT, ""))
 
     def test_an_interrupt_ends_the_command_and_is_no_answer_either(self):
         self.supports(5)
@@ -573,7 +673,7 @@ class Capture(Base):
         self.assertEqual((d / "decision/proposed").read_text(), "request-changes\n")
         e, = rl.read_events()
         e.pop("ts")
-        self.assertEqual(e, {"kind": "prepare", "key": "widgets#7", "url": URL % 7, "sha": A, "lesson": None,
+        self.assertEqual(e, {"kind": "prepare", "key": "acme/widgets#7", "url": URL % 7, "sha": A, "lesson": None,
                              "base": "request-changes", "final": "request-changes", "severity": "medium"})
 
     def test_a_softened_decision_keeps_its_base(self):
@@ -593,7 +693,7 @@ class Capture(Base):
         (d / "decision/posted").write_text("https://x/1\n")
         with mock.patch.object(rl, "utcnow", lambda: T0):
             rl.record_ship(d)
-        (self.learn / "reviews.json").write_text(json.dumps({"widgets#7": {"state": "OPEN", "reviews": [
+        (self.learn / "reviews.json").write_text(json.dumps({"acme/widgets#7": {"state": "OPEN", "reviews": [
             {"state": "CHANGES_REQUESTED", "at": at(1), "sha": A, "url": "https://x/1"}]}}))
         self.assertEqual(self.count()[:2], (0, 1))
 
@@ -604,7 +704,7 @@ class Capture(Base):
         rl.record_ship(d)
         e, = rl.read_events()
         e.pop("ts")
-        self.assertEqual(e, {"kind": "ship", "key": "widgets#7", "sha": A, "human": False, "proposed": "approve",
+        self.assertEqual(e, {"kind": "ship", "key": "acme/widgets#7", "sha": A, "human": False, "proposed": "approve",
                              "shipped": "approve", "lesson": "low", "url": "https://x/1"})
 
     def test_hooks_are_silent_and_never_fail(self):
@@ -619,7 +719,7 @@ class Capture(Base):
 class Sync(Base):
     def gh(self, **prs):
         """pr=(state, *(review state, minute, login))"""
-        os.environ["STUB_PRS"] = json.dumps({"widgets#" + k[1:]: {"state": v[0], "reviews": {"nodes": [
+        os.environ["STUB_PRS"] = json.dumps({"acme/widgets#" + k[1:]: {"state": v[0], "reviews": {"nodes": [
             {"state": s, "submittedAt": at(m), "url": "https://x/%s-%d" % (k, m), "author": {"login": who},
              "commit": {"oid": A}} for s, m, who in v[1:]]}} for k, v in prs.items()})
 
@@ -642,7 +742,7 @@ class Sync(Base):
         self.proposed(1)
         self.gh(p1=("OPEN", ("APPROVED", 5, "me"), ("CHANGES_REQUESTED", 6, "someone")))
         self.sync()
-        self.assertEqual(self.saved_reviews()["widgets#1"]["reviews"],
+        self.assertEqual(self.saved_reviews()["acme/widgets#1"]["reviews"],
                          [{"state": "APPROVED", "at": at(5), "sha": A, "url": "https://x/p1-5"}])
         self.assertEqual(self.count()[:2], (1, 0))
 
@@ -663,7 +763,7 @@ class Sync(Base):
         self.sync(now=T0 + timedelta(hours=23))
         self.assertEqual(self.asked, [])
         self.sync(now=T0 + timedelta(hours=25))
-        self.assertEqual(self.asked, ["widgets#1"])
+        self.assertEqual(self.asked, ["acme/widgets#1"])
 
     def test_the_first_run_backfills_from_the_stores_and_the_second_adds_nothing(self):
         d = self.stored(1, findings=[finding("medium", security=None)], proposed="request-changes")
@@ -671,11 +771,11 @@ class Sync(Base):
         (d / "decision/decision").write_text("approve\n")     # by hand, later
         self.stored(2, why="approve: set by hand", decision="approve")
         self.gh(p1=("OPEN", ("APPROVED", 5, "me")))
-        self.sync()
+        self.sync(now=T0)
         self.assertEqual(self.count("medium")[:2], (1, 0))
-        self.assertEqual([(e["key"], e["ts"]) for e in rl.read_events()], [("widgets#1", at(0))])
+        self.assertEqual([(e["key"], e["ts"]) for e in rl.read_events()], [("acme/widgets#1", at(0))])
         before = [(self.learn / n).read_text() for n in ("events.jsonl", "reviews.json")]
-        self.sync()
+        self.sync(now=T0)
         self.assertEqual(before, [(self.learn / n).read_text() for n in ("events.jsonl", "reviews.json")])
 
     def test_a_re_review_does_not_lose_the_backfilled_proposal(self):
@@ -711,6 +811,74 @@ class Sync(Base):
         self.assertEqual(asked, [40, 10])
         self.assertIn("did not answer 1 of 3 requests", said)
 
+    def test_more_than_a_page_of_reviews_is_read_to_the_end(self):
+        self.proposed(1)
+        self.proposed(2)
+        os.environ["STUB_PAGE"] = "2"
+        others = [("APPROVED", m, "someone") for m in range(6, 10)]
+        self.gh(p1=("OPEN", ("CHANGES_REQUESTED", 5, "me"), *others), p2=("OPEN", ("APPROVED", 5, "me")))
+        self.assertIsNone(self.sync())
+        self.assertEqual(self.count()[:2], (1, 1))
+        self.assertEqual(self.asked, ["acme/widgets#1 acme/widgets#2", "acme/widgets#1", "acme/widgets#1"])
+
+    def test_a_pr_whose_pages_did_not_all_arrive_keeps_its_last_reviews(self):
+        self.proposed(1)
+        self.proposed(2)
+        self.gh(p1=("OPEN", ("CHANGES_REQUESTED", 5, "me")))
+        self.sync()
+        os.environ.update(STUB_PAGE="1", STUB_DOWN_FROM="1")
+        self.gh(p1=("OPEN", ("APPROVED", 6, "me"), ("APPROVED", 7, "me")), p2=("OPEN", ("APPROVED", 5, "me")))
+        said = self.sync()
+        self.assertEqual(self.count()[:2], (1, 1), "the other one's are new")
+        self.assertIn("did not send all the reviews of 1 PR", said or "")
+
+    def test_the_least_recently_asked_go_first(self):
+        """So a budget that never reaches the end still reaches every PR in time."""
+        for n in range(1, 5):
+            self.proposed(n)
+        self.gh(**{"p%d" % n: ("OPEN",) for n in range(1, 5)})
+        clock, real, seen = [0], rl._ask, []
+
+        def ask(*a):
+            clock[0] += 25
+            return real(*a)
+        with mock.patch.object(rl, "CHUNK", 1), mock.patch.object(rl, "_ask", ask), \
+                mock.patch.object(rl.time, "monotonic", lambda: clock[0]):
+            for day in range(3):
+                self.sync(now=T0 + timedelta(days=day))
+                seen.append([a[-1] for a in self.asked])
+        self.assertEqual(seen, [["1", "2"], ["3", "4"], ["1", "2"]])
+
+    def test_one_that_never_answers_does_not_hold_back_the_others(self):
+        """Asked and silent is still asked: it goes behind the ones not reached yet."""
+        for n in range(1, 4):
+            self.proposed(n)
+        self.gh(p2=("OPEN",), p3=("OPEN",))
+        for silent in (None, {}):   # the whole request failed; GitHub has no such PR
+            with self.subTest(silent=silent):
+                clock, real, seen = [0], rl._ask, []
+                (self.learn / "asked.json").unlink(missing_ok=True)
+
+                def ask(pages, timeout):
+                    seen.append(pages[0][0][-1])
+                    clock[0] += 45
+                    return silent if seen[-1] == "1" else real(pages, timeout)
+                with mock.patch.object(rl, "CHUNK", 1), mock.patch.object(rl, "_ask", ask), \
+                        mock.patch.object(rl.time, "monotonic", lambda: clock[0]):
+                    for day in range(4):
+                        self.sync(now=T0 + timedelta(days=day))
+                self.assertEqual(seen, ["1", "2", "3", "1"])
+
+    def test_a_damaged_order_is_started_again(self):
+        self.proposed(1)
+        self.proposed(2)
+        self.gh(p1=("OPEN",), p2=("OPEN",))
+        for bad in ("{", "[]", '{"acme/widgets#1": 3}'):
+            (self.learn / "asked.json").write_text(bad)
+            self.assertIsNone(self.sync(now=T0), bad)
+            self.assertEqual(json.loads((self.learn / "asked.json").read_text()),
+                             {"acme/widgets#1": at(0), "acme/widgets#2": at(0)})
+
     def test_a_gh_that_hangs_is_cut_off(self):
         self.proposed(1)
         os.environ["STUB_HANG"] = "1"
@@ -721,7 +889,7 @@ class Sync(Base):
     def test_a_sync_that_breaks_says_so_and_exits_0(self):
         """The watcher takes a silent sync for one that worked, and leaves it for a day."""
         self.proposed(1)
-        (self.learn / "reviews.json").write_text(json.dumps({"widgets#1": {"state": "CLOSED", "asked": "garbage"}}))
+        (self.learn / "reviews.json").write_text(json.dumps({"acme/widgets#1": {"state": "CLOSED", "asked": "garbage"}}))
         rc, out, err = self.cli("sync")
         self.assertEqual((rc, out), (0, ""))
         self.assertIn("the lessons sync broke: ", err)
@@ -732,7 +900,7 @@ class Sync(Base):
         self.proposed(2)
         self.gh(p2=("OPEN", ("APPROVED", 5, "me")))
         self.sync()
-        self.assertEqual(list(self.saved_reviews()), ["widgets#2"])
+        self.assertEqual(list(self.saved_reviews()), ["acme/widgets#2"])
 
     def test_no_command_writes_to_github(self):
         self.supports(5)
@@ -741,7 +909,7 @@ class Sync(Base):
                      ("with-lesson", "low", "5", "--", "true"), ("lessons",)):
             self.assertEqual(self.cli(*args, stdin=json.dumps([finding()]))[0], 0, args)
         rl.set_lesson("low", False)
-        rl.set_reason("widgets#100", "not-read")
+        rl.set_reason("acme/widgets#100", "not-read")
         self.assertEqual([x for x in self.log.read_text().splitlines() if x.startswith("WRITE")], [])
 
 

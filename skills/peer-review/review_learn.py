@@ -10,6 +10,7 @@ possibly-security findings are never covered, and nothing here posts: Ship stays
 State (PR_REVIEW_LEARN_DIR, else $PR_REVIEW_STATE/learn, else ~/.local/state/pr-review/learn):
   events.jsonl  what was proposed (prepare) and posted (ship); append-only
   reviews.json  your reviews of those PRs, written by sync alone
+  asked.json    when sync last asked GitHub for each of them, answered or not
   choices.json  lessons you turned off, and why you overrode a PR; written by the page
   errors.log
 
@@ -178,7 +179,28 @@ def pr_url(d):
 
 
 def key_of(url):
-    return "%s#%s" % _PR_URL.fullmatch(url).groups()[1:]
+    return "%s/%s#%s" % _PR_URL.fullmatch(url).groups()
+
+
+def _resolver(keys):
+    """Keys were once `<repo>#<N>`. Returns key -> the one of keys it stands for, or itself when none
+    or several owners match: which one it meant is never guessed."""
+    owners = {}
+    for k in keys:
+        owner, slash, short = k.partition("/")
+        if slash:
+            owners.setdefault(short, set()).add(k)
+
+    def resolve(key):
+        found = owners.get(key, ())
+        return next(iter(found)) if len(found) == 1 else key
+    return resolve
+
+
+def _under_full_keys(entries):
+    """Saved reviews or reasons, by full key where one is known. An entry saved under it wins."""
+    resolve = _resolver(e["key"] for e in read_events())
+    return {**{resolve(k): v for k, v in entries.items()}, **{k: v for k, v in entries.items() if "/" in k}}
 
 
 def highest(findings, introduced=False):
@@ -196,7 +218,7 @@ def highest(findings, introduced=False):
 # ---- events -----------------------------------------------------------------------------------
 
 def read_events():
-    """Every readable event; a damaged line is skipped."""
+    """Every readable event, under its full key; a damaged line is skipped."""
     out = []
     for line in (read(learn_dir() / "events.jsonl") or "").splitlines():
         try:
@@ -204,7 +226,14 @@ def read_events():
         except ValueError:
             continue
         if isinstance(e, dict) and isinstance(e.get("key"), str):
+            # An old key's owner is in the url. The number may not be: a fix's ship has the fix PR's url.
+            m = _PR_URL.match(str(e.get("url")))
+            if m and e["key"].startswith(m.group(2) + "#"):
+                e["key"] = "%s/%s" % (m.group(1), e["key"])
             out.append(e)
+    resolve = _resolver(e["key"] for e in out)
+    for e in out:
+        e["key"] = resolve(e["key"])
     return out
 
 
@@ -289,7 +318,7 @@ def _choices():
     try:
         c = read_json(learn_dir() / "choices.json", {"off": {}, "reasons": {}})
         if isinstance(c["off"], dict) and isinstance(c["reasons"], dict):
-            return c
+            return {**c, "reasons": _under_full_keys(c["reasons"])}
     except (ValueError, KeyError, TypeError):
         pass
     raise ValueError('%s: must be {"off": {...}, "reasons": {...}}' % (learn_dir() / "choices.json"))
@@ -330,7 +359,7 @@ def _case(proposals, reviews, ships):
 
 def _cases():
     """{key: (side, severity, url)} for every PR you voted on."""
-    events, saved = read_events(), read_json(learn_dir() / "reviews.json", {})
+    events, saved = read_events(), _under_full_keys(read_json(learn_dir() / "reviews.json", {}))
     proposals, ships = {}, {}
     for e in sorted(events, key=lambda e: e.get("ts") or ""):
         if e.get("kind") == "prepare" and all(e.get(f) for f in ("ts", "sha", "url", "base")):
@@ -380,11 +409,11 @@ def is_on(lid):
 
 def run_while_on(lid, limit, command):
     """with-lesson. Holds the lock set_lesson takes, so the lesson stays on until the command ends. The
-    command gets a session of its own: whatever it started ends with it, at the limit or an interrupt."""
+    command gets a session of its own: unless it exits by itself, whatever it started ends with it."""
     with locked():
         if not is_on(lid):
             return LESSON_OFF
-        p, early = None, []
+        p, early, exited = None, [], False
         try:
             # An interrupt waits until the command has started: raised inside Popen, it would lose the pid.
             held = {s: signal.signal(s, lambda *_: early.append(True)) for s in (signal.SIGINT, signal.SIGTERM)}
@@ -396,21 +425,24 @@ def run_while_on(lid, limit, command):
             if early:
                 raise KeyboardInterrupt
             rc = p.wait(limit)
-            return TIMED_OUT if rc < 0 else 1 if rc else 0   # below 0: a signal ended it
+            exited = rc >= 0   # below 0: a signal ended it
+            return TIMED_OUT if not exited else 1 if rc else 0
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             return TIMED_OUT
         except Exception as exc:   # once it started, it may have done its work
             print("review_learn.py: %s" % exc, file=sys.stderr)
             return TIMED_OUT if p else 1
         finally:
-            if p and p.returncode is None:
+            if p and not exited:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
 
 
 def override(key):
-    """{"reason"} when you approved a PR the tool had wanted changes on, else None."""
+    """{"reason"} when you approved a PR the tool had wanted changes on, else None. Like set_reason, it
+    takes `<owner>/<repo>#<N>`, or `<repo>#<N>` where only one owner has that PR."""
+    key = _resolver(e["key"] for e in read_events())(key)
     side = _cases().get(key, (None,))[0]
     return {"reason": _choices()["reasons"].get(key)} if side == "for" else None
 
@@ -436,7 +468,9 @@ def set_reason(key, reason):
     if reason not in REASONS:
         raise ValueError("a reason is one of %s" % ", ".join(REASONS))
     with locked():
-        if not any(e.get("kind") == "prepare" and e["key"] == key for e in read_events()):
+        events = read_events()
+        key = _resolver(e["key"] for e in events)(key)
+        if not any(e.get("kind") == "prepare" and e["key"] == key for e in events):
             raise KeyError(key)
         c = _choices()
         c["reasons"][key] = reason
@@ -445,17 +479,20 @@ def set_reason(key, reason):
 
 # ---- sync --------------------------------------------------------------------------------------------
 
-def _ask(urls, timeout):
-    """{key: entry} for the PRs GitHub answered, or None when it answered nothing usable. Names and
-    numbers travel as variables, never in the query."""
+def _ask(pages, timeout):
+    """One request. pages: (url, cursor) for each PR, newest reviews first, None for the first page.
+    {key: (entry, cursor of the next page or None)} for the PRs GitHub answered, or None when it
+    answered nothing usable. Names, numbers and cursors travel as variables, never in the query."""
     names, parts, args = [], [], []
-    for i, url in enumerate(urls):
+    for i, (url, cursor) in enumerate(pages):
         owner, repo, number = _PR_URL.fullmatch(url).groups()
-        names.append("$o%d: String!, $r%d: String!, $n%d: Int!" % (i, i, i))
+        names.append("$o%d: String!, $r%d: String!, $n%d: Int!, $c%d: String" % (i, i, i, i))
         parts.append("p%d: repository(owner: $o%d, name: $r%d) { pullRequest(number: $n%d) { state"
-                     " reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED]) { nodes {"
-                     " state submittedAt url author { login } commit { oid } } } } }" % (i, i, i, i))
+                     " reviews(last: 100, before: $c%d, states: [APPROVED, CHANGES_REQUESTED]) {"
+                     " pageInfo { hasPreviousPage startCursor }"
+                     " nodes { state submittedAt url author { login } commit { oid } } } } }" % (i, i, i, i, i))
         args += ["-f", "o%d=%s" % (i, owner), "-f", "r%d=%s" % (i, repo), "-F", "n%d=%s" % (i, number)]
+        args += ["-f", "c%d=%s" % (i, cursor)] if cursor else []
     # The watcher's PATH may lack gh.
     path = os.pathsep.join([os.environ.get("PATH", ""), str(HOME / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"])
     query = "query(%s) { viewer { login } %s }" % (", ".join(names), " ".join(parts))
@@ -465,22 +502,55 @@ def _ask(urls, timeout):
                                          capture_output=True, env={**os.environ, "PATH": path},
                                          stdin=subprocess.DEVNULL).stdout)["data"]
         me, out = data["viewer"]["login"], {}
-        for i, url in enumerate(urls):
+        for i, (url, _) in enumerate(pages):
             pr = (data.get("p%d" % i) or {}).get("pullRequest")
             if pr:
-                out[key_of(url)] = {"state": pr["state"], "reviews": [
+                page = pr["reviews"]["pageInfo"]
+                out[key_of(url)] = ({"state": pr["state"], "reviews": [
                     {"state": r["state"], "at": r["submittedAt"], "url": r["url"], "sha": (r["commit"] or {}).get("oid")}
-                    for r in pr["reviews"]["nodes"] if (r["author"] or {}).get("login") == me]}
+                    for r in pr["reviews"]["nodes"] if (r["author"] or {}).get("login") == me]},
+                    page["startCursor"] if page["hasPreviousPage"] else None)
         return out
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _ask_all(urls, until):
+    """({key: entry}, how many were cut short) for the PRs GitHub answered, or None when it answered
+    nothing. Only a PR whose every page arrived by `until` has an entry."""
+    def ask(pages):
+        left = until - time.monotonic()
+        return _ask(pages, left) if left > 0 else None
+    answer, cut = ask([(url, None) for url in urls]), 0
+    if answer is None:
+        return None
+    got = {key: entry for key, (entry, _) in answer.items()}   # the state stays the first page's
+    while True:
+        more = {key: cursor for key, (_, cursor) in answer.items() if cursor}
+        if not more:
+            return got, cut
+        answer = ask([(url, more[key_of(url)]) for url in urls if key_of(url) in more]) or {}
+        for key in more:
+            if key in answer:
+                got[key]["reviews"] += answer[key][0]["reviews"]
+            else:
+                del got[key]
+                cut += 1
 
 
 def _saved_reviews():
     """For sync, which can fetch it all again: a damaged file is an empty one."""
     try:
         got = read_json(learn_dir() / "reviews.json", {})
-        return {k: e for k, e in got.items() if isinstance(e, dict)}
+        return _under_full_keys({k: e for k, e in got.items() if isinstance(e, dict)})
+    except (ValueError, AttributeError):
+        return {}
+
+
+def _asked():
+    """{key: when sync last asked for it}. It only orders the next sync: a damaged file is an empty one."""
+    try:
+        return {k: ts for k, ts in read_json(learn_dir() / "asked.json", {}).items() if isinstance(ts, str)}
     except (ValueError, AttributeError):
         return {}
 
@@ -496,20 +566,30 @@ def sync(now=None):
     def due(e):
         return e.get("state") != "MERGED" and not (
             e.get("state") == "CLOSED" and now - parse_ts(e["asked"]) < CLOSED_AGAIN)
-    todo = [url for key, url in sorted(urls.items()) if due(saved.get(key, {}))]
-    until, silent, chunks = time.monotonic() + BUDGET, 0, [todo[i:i + CHUNK] for i in range(0, len(todo), CHUNK)]
+    # Least recently asked first, so a budget that ends early leaves out different ones each time, and
+    # one GitHub never answers for can't hold the others back.
+    asked = _asked()
+    todo = [urls[key] for key in sorted(urls, key=lambda k: (asked.get(k, ""), k)) if due(saved.get(key, {}))]
+    until, silent, cut, chunks = time.monotonic() + BUDGET, 0, 0, [todo[i:i + CHUNK] for i in range(0, len(todo), CHUNK)]
     for chunk in chunks:
-        left = until - time.monotonic()
-        got = _ask(chunk, left) if left > 0 else None
-        if got is None:
+        if time.monotonic() < until:
+            asked.update((key_of(url), fmt_ts(now)) for url in chunk)
+            with locked():
+                write_atomic(learn_dir() / "asked.json", json.dumps(asked, indent=1, sort_keys=True))
+        answer = _ask_all(chunk, until)
+        if answer is None:
             silent += 1
             continue
+        got, short = answer
+        cut += short
         for e in got.values():
             if e["state"] == "CLOSED":
                 e["asked"] = fmt_ts(now)
         with locked():
             write_atomic(learn_dir() / "reviews.json", json.dumps({**_saved_reviews(), **got}, indent=1, sort_keys=True))
-    return "GitHub did not answer %d of %d requests; the last known reviews stand" % (silent, len(chunks)) if silent else None
+    wrong = (["did not answer %d of %d requests" % (silent, len(chunks))] if silent else []) + (
+        ["did not send all the reviews of %d PR%s" % (cut, "s" * (cut > 1))] if cut else [])
+    return "GitHub %s; the last known reviews stand" % " and ".join(wrong) if wrong else None
 
 
 # ---- CLI --------------------------------------------------------------------------------------

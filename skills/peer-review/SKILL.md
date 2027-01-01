@@ -99,9 +99,9 @@ Check the public text: an `@` that starts a word in finding text already carries
   - `STATUS=approved:<url>` / `STATUS=changes-requested:<url>`: give the link.
   - `STATUS=exists:<url>`: already posted; nothing sent.
   - `STATUS=stale`, exit 1: the author pushed since the review. Re-run prepare.
-  - `STATUS=lesson-off`, exit 1: the lesson behind this approval was turned off since. Nothing posted; choose with `--decide`.
+  - `STATUS=lesson-off`, exit 1: the lesson behind this approval was turned off since. Nothing posted, and it stays refused even if the lesson comes back on; choose with `--decide`.
   - `STATUS=lesson-unreadable`, exit 1: whether that lesson is still on can't be read; stderr says why. Nothing posted. Repair the file it names and ship again, or choose with `--decide`.
-  - `STATUS=unknown`, exit 1: the post failed or was interrupted, or, for an approval a lesson made, got no answer within `PEER_REVIEW_POST_TIMEOUT` seconds (default 60), so it may or may not be on the PR. Look there. If it isn't, `--decide` again and ship again; until then a re-ship posts nothing.
+  - `STATUS=unknown`, exit 1: the post failed or was interrupted, or, for an approval a lesson made, got no answer within `PEER_REVIEW_POST_TIMEOUT` seconds (default 60), so it may or may not be on the PR. Look there. If it isn't, `--decide` the same again and ship again; until then a re-ship posts nothing. That works with a fix lane already out too, and sends only the review.
   - A blank `body.md` on request-changes is refused.
 - **fix** runs autofix's ship per lane, stacked then trunk: `LANE=<lane> STATUS=opened:<url>`, then `REVIEWER=requested|skipped|failed:<login>`. `failed` usually means the author lacks repo access — say so, don't retry.
 - **A decision in both stores** is refused ("both"). Re-run prepare.
@@ -122,7 +122,7 @@ Re-freezes a different decision from the review on disk; never re-reviews, never
 | `fix` | runs autofix prepare **regardless of `PR_REVIEW_FIX_AUTHORS`**: a human chose this. It needs at least one CONFIRMED finding in its lane (stacked while open, trunk once merged); a fork PR has no stacked lane. After a `LANE=stacked STATUS=retarget`, when no other lane has gone out, `--decide fix` re-freezes it on trunk and drops the stacked lane; once one has, it's refused and the stacked findings need a follow-up by hand. If autofix refuses, the earlier decision stands (exit 1). |
 | `request-changes` | the body comes from the CONFIRMED findings, or from `--body-file`. With neither, it is refused. |
 | `approve` | the stacked fix is dropped; an approval a lesson made keeps its notes and no longer needs the lesson; trunk and lint lanes stay, independent of the decision |
-| refused | anything but `fix` on a merged PR, after ship (`posted` exists), when the PR is already decided that way with no new body (unless its post failed or got no answer, or a lesson made it: then what was frozen stands, edits included), `--body-file` with `fix`, or alongside `--ship` or review options |
+| refused | anything but `fix` on a merged PR, once anything went out (`posted` or `posted.<lane>` exists; the same decision after `STATUS=unknown` is taken while `posted` doesn't), when the PR is already decided that way with no new body (unless its post failed or got no answer, or a lesson made it: then what was frozen stands, edits included), `--body-file` with `fix`, or alongside `--ship` or review options |
 
 While prepare or `--decide` runs, `<store>/<author>/<repo>/<N>/running` holds its pid. A dashboard reads it to tell a live run from a crashed one.
 
@@ -134,5 +134,5 @@ Your GitHub reviews of the PRs it decided on teach peer-review which severities 
 - **Effect:** a request-changes whose introduced findings are all covered becomes an approve with notes: the same findings, inline and in the body, on an approval. `decision/why` gives the counts, `decision/lesson.json` the lesson. Say so when relaying.
 - **Never softened:** a high, unrated or possibly-security finding (`security` in the finder's output), or an incomplete review.
 - **Nothing posts by itself:** `--ship` is still the only way out. `STATUS=lesson-off` there means the lesson was turned off since, `STATUS=lesson-unreadable` that this can't be read.
-- **`review_learn.py sync`** fetches your reviews (reads GitHub only); run it on a schedule. **`review_learn.py lessons`** prints both lessons and their PRs as JSON. A sync that could not read says so in one line on stderr.
+- **`review_learn.py sync`** fetches your reviews (reads GitHub only), the PRs asked least recently first; run it on a schedule. **`review_learn.py lessons`** prints both lessons and their PRs as JSON. A sync that could not read everything says so in one line on stderr, and keeps the last known reviews of what it missed.
 - `PR_REVIEW_LEARN=off`, in the environment or `config.env`, records nothing, syncs nothing and applies no lesson. State: `PR_REVIEW_LEARN_DIR` (default `~/.local/state/pr-review/learn`).

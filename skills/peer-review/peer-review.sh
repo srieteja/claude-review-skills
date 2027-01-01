@@ -51,10 +51,11 @@
 #            STATUS=merged-clean
 #   ship     STATUS=approved:<url> | changes-requested:<url> | exists:<url> | stale for a review;
 #            STATUS=lesson-off when the lesson behind an approval was turned off since: nothing
-#            is posted, and it takes a --decide to go on. STATUS=lesson-unreadable when whether
-#            it is still on can't be read: nothing is posted either. STATUS=unknown when a post failed or
-#            was interrupted, or one a lesson made got no answer in time: it may or may not be on
-#            the PR. decision/unknown keeps a later ship from posting it again; --decide clears that
+#            is posted, and decision/lesson-off keeps it so, even with the lesson on again.
+#            STATUS=lesson-unreadable when whether it is still on can't be read: nothing is posted
+#            either. STATUS=unknown when a post failed or was interrupted, or one a lesson made got
+#            no answer in time: it may or may not be on the PR. decision/unknown keeps a later ship
+#            from posting it again. --decide clears both marks
 #   both     a fix PR's lines, one lane at a time: LANE=<lane> STATUS=<autofix.sh's status>,
 #            then its IMPLEMENTER= (prepare) or REVIEWER= (ship)
 #
@@ -266,6 +267,9 @@ prepare_side() {
 # went_out -- the first URL anything of this decision went out at: the review or a lane's PR
 went_out() { cat "$DEC/posted" "$DEC"/posted.* 2>/dev/null | head -n 1; }
 
+# settle -- what holds a decision back, or ties it to a lesson, goes once someone has chosen again
+settle() { rm -f "$DEC/lesson.json" "$DEC/lesson-off" "$DEC/unknown"; }
+
 freeze() {  # freeze <decision> <why> [body-file] -- write $DEC; the decision file last, since
   # ship reads a decision only once everything it posts is in place. NOTES=1 makes an approve
   # carry its findings the way a change request does; LESSON is the lesson behind it, if any.
@@ -273,7 +277,7 @@ freeze() {  # freeze <decision> <why> [body-file] -- write $DEC; the decision fi
   mkdir -p "$DEC"
   printf '%s\n' "$SHA" > "$DEC/sha"
   printf '%s\n' "$2" > "$DEC/why"
-  rm -f "$DEC/review.json" "$DEC/lesson.json" "$DEC/unknown"
+  rm -f "$DEC/review.json"; settle
   [ -z "$LESSON" ] || printf '%s\n' "$LESSON" > "$DEC/lesson.json"
   if [ -n "${3:-}" ]; then
     cp "$3" "$DEC/body.md"
@@ -306,20 +310,21 @@ if [ -n "$DECIDE" ]; then
   OUTDIR="$(find_outdir "pr$PR-review.md")"
   [ -n "$OUTDIR" ] || die "nothing reviewed for #$PR -- run without --decide first"
   DEC="$OUTDIR/decision"
-  # Even a retarget: a trunk PR already out can't take the stacked findings too.
-  [ -z "$(went_out)" ] || die "#$PR's decision already went out: $(went_out) -- anything still unshipped needs a follow-up by hand"
-  # Merged, a fix can only be the trunk lane's; open, it's the one stacked on the author's branch.
-  # So a stacked fix frozen before the merge (ship says retarget) re-freezes as the same decision,
-  # The same decision again, after a post that got no answer or for an approval a lesson made: what
-  # was frozen stands, edits included. Chosen by hand it needs no lesson, and it may go out again.
-  if [ -z "$BODY_FILE" ] && [ "$(cat "$DEC/decision" 2>/dev/null)" = "$DECIDE" ] \
-     && { [ -e "$DEC/unknown" ] || [ -s "$DEC/lesson.json" ]; }; then
+  # The same decision again, for an approval a lesson made or after a post that failed or got no
+  # answer: what was frozen stands, edits included. Chosen by hand it needs no lesson, and it may go
+  # out again -- after such a post even with a side lane out, since the review is all that's left.
+  if [ -z "$BODY_FILE" ] && [ "$(cat "$DEC/decision" 2>/dev/null)" = "$DECIDE" ] && [ ! -s "$DEC/posted" ] \
+     && { [ -e "$DEC/unknown" ] || { [ -s "$DEC/lesson.json" ] && [ -z "$(went_out)" ]; }; }; then
     [ ! -s "$DEC/lesson.json" ] || printf '%s\n' "$DECIDE: set by hand" > "$DEC/why"
-    rm -f "$DEC/lesson.json" "$DEC/unknown"
+    settle
     echo "STATUS=prepared"; echo "DECISION=$DECIDE"
     say "read $DEC, then: peer-review.sh $PR --ship"
     exit 0
   fi
+  # Even a retarget: a trunk PR already out can't take the stacked findings too.
+  [ -z "$(went_out)" ] || die "#$PR's decision already went out: $(went_out) -- anything still unshipped needs a follow-up by hand"
+  # Merged, a fix can only be the trunk lane's; open, it's the one stacked on the author's branch.
+  # So a stacked fix frozen before the merge (ship says retarget) re-freezes as the same decision.
   LANE=stacked; [ "$STATE" = OPEN ] || LANE=trunk
   [ "$(cat "$DEC/decision" 2>/dev/null)" != "$DECIDE" ] || [ -n "$BODY_FILE" ] \
     || { [ "$DECIDE" = fix ] && [ "$LANE" = trunk ] && [ -s "$OUTDIR/autofix/fix.patch" ]; } \
@@ -350,10 +355,11 @@ if [ -n "$DECIDE" ]; then
 fi
 
 # lesson_stops <rc> -- the lesson behind this approval is off (review_learn.py's 3), or can't be
-# read: nothing goes out, side lanes included
+# read: nothing goes out, side lanes included. Off is kept: turned on again, it still takes a --decide
 lesson_stops() {
   if [ "$1" -eq 3 ]; then
     warn "the lesson that made #$PR an approval is off now -- nothing posted; choose again with --decide"
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$DEC/lesson-off"
     echo "STATUS=lesson-off"
   else
     warn "can't tell whether the lesson that made #$PR an approval is still on -- nothing posted; ship again once it can be read, or choose with --decide"
@@ -448,6 +454,7 @@ if [ "$SHIP" -eq 1 ]; then
   # nothing to post here (already out or perhaps so, merged, stale) is left to ship_review to say so.
   if [ -s "$DEC/lesson.json" ] && [ ! -s "$DEC/posted" ] && [ ! -e "$DEC/unknown" ] \
      && [ "$STATE" = OPEN ] && [ "$LIVE" = "$SHA" ]; then
+    [ ! -e "$DEC/lesson-off" ] || lesson_stops 3
     python3 "$HERE/review_learn.py" lesson-on "$(jq -r .id "$DEC/lesson.json")" >/dev/null || lesson_stops "$?"
   fi
   # The decision, then each frozen lane in order. One that doesn't go out doesn't hold the rest

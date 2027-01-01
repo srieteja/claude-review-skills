@@ -729,8 +729,14 @@ check "ship posts nothing"                         [ "$(posts)" = 0 ]
 check "  says so"                                  said "STATUS=lesson-off"
 check "  exits 1"                                  rc_is 1
 check "  and to choose again"                      says "choose again"
-run 7 --decide approve; run 7 --ship
-check "approve chosen by hand goes out"            said "STATUS=approved:$URL"
+check "  and marks it"                             [ -s "$INT/decision/lesson-off" ]
+echo '{"off": {}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+check "  on again: the refusal stands"             said "STATUS=lesson-off"
+check "    and nothing is posted"                  [ "$(posts)" = 0 ]
+run 7 --decide approve
+check "approve chosen by hand clears the refusal"  absent "$INT/decision/lesson-off"
+run 7 --ship
+check "  and goes out"                             said "STATUS=approved:$URL"
 setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7; echo '{' > "$C/learn/choices.json"; run 7 --ship
 check "a learn dir that broke since: not called off" said "STATUS=lesson-unreadable"
 check "  nothing is posted, and it says why"       says "choices.json"
@@ -765,6 +771,15 @@ check "  says so"                                  said "STATUS=lesson-off"
 check "  exits 1"                                  rc_is 1
 check "  the trunk lane waits too"                 [ "$(grep -c MODE=ship "$C/log/autofix")" = 0 ]
 check "  and nothing is marked as out"             absent "$INT/decision/posted" "$INT/decision/unknown"
+echo '{"off": {}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+check "  on again: the refusal stands"             said "STATUS=lesson-off"
+check "    for the trunk lane too"                 [ "$(grep -c MODE=ship "$C/log/autofix")" = 0 ]
+run 7 --decide approve; run 7 --ship
+check "  chosen by hand, it goes out"              said "STATUS=approved:$URL"
+setup; taught low 5; export STUB_REVIEW="$(merged "$(rated low false c1)")"; run 7
+echo '{"off": {"low": "x"}, "reasons": {}}' > "$C/learn/choices.json"; run 7 --ship
+echo '{"off": {}, "reasons": {}}' > "$C/learn/choices.json"; run 7; run 7 --ship
+check "a new prepare clears a refusal"             said "STATUS=approved:$URL"
 
 # The same, but what the race leaves behind can't be read.
 sed 's/echo .{"off.*}. >/echo "{" >/' "$SB/race/python3" > "$SB/race/broken"; mv "$SB/race/broken" "$SB/race/python3"; chmod +x "$SB/race/python3"
@@ -815,6 +830,23 @@ for by in lesson hand; do
   run 7 --ship
   check "    and it goes out"                      [ "$(posts)" = 2 ]
 done
+# The review's post failed while a side lane went out: only the review is still owed.
+setup; export STUB_REVIEW="$(merged "$(finding CONFIRMED c1)" "$(pre CONFIRMED p1)")"; run 7; STUB_POST_RC=3 run 7 --ship
+check "the post fails beside a trunk lane: unknown" said "STATUS=unknown"
+check "  the trunk lane is out"                    [ -s "$INT/decision/posted.trunk" ]
+run 7 --decide approve
+check "  another decision is refused"              says "already went out"
+cp "$INT/decision/body.md" "$C/before.md"; run 7 --decide request-changes
+check "  the same one again is taken"              said "DECISION=request-changes"
+check "    with the same body"                     cmp -s "$C/before.md" "$INT/decision/body.md"
+check "    and the lane still marked"              [ -s "$INT/decision/posted.trunk" ]
+run 7 --ship
+check "  the next ship sends the review"           said "STATUS=changes-requested:$URL"
+check "    and only that"                          [ "$(posts) $(grep -c 'MODE=ship' "$C/log/autofix")" = "2 1" ]
+run 7 --decide request-changes
+check "  once it is out, the same one is refused"  says "already went out"
+touch "$INT/decision/unknown"; run 7 --decide request-changes
+check "    even with the mark left behind"         says "already went out"
 setup; run 7; PEER_REVIEW_POST_TIMEOUT=0 run 7 --ship
 check "a time limit that is no number is refused"  says "PEER_REVIEW_POST_TIMEOUT must be a positive integer"
 
